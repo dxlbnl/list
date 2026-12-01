@@ -9,17 +9,22 @@ tags: [ai, mcp, oauth, proposals, groups]
 
 List exposes one remote MCP endpoint at `/mcp`. Add it in a chat app as an OAuth connector and authorize the requested access in List. An existing List browser session can approve immediately. If List asks you to sign in, open the email in the same browser to resume. The connection is scoped to your List account and uses your current membership, including shared lists. Open **Settings → AI connections** to disconnect. Pending proposals remain reviewable afterward.
 
-On a list, one proposal card contains the proposed additions grouped using the list’s current group names. The empty group is displayed as **GENERAL**. Accepting a card inserts its items through normal sync. Rejecting it leaves the list unchanged. If a group used by a proposal has since disappeared, select an existing group or GENERAL for the affected items. Proposals expire after seven days. The list refreshes open proposals every 15 seconds while online.
+A list owner can write a purpose or ordering preference in **List settings → Description**. It is shared with list members and included in the authorized MCP context.
+
+The proposal card shows additions, removals and moves grouped by the affected list groups. **After applying** previews the resulting order. Applying a proposal commits its changes together through normal sync. If the list changed in a group included in the diff, ask the agent to revise the proposal before applying it. If the agent revises a pending proposal, review the new version before accepting. Existing additions-only proposals retain their review workflow. A rejected or expired proposal leaves the list unchanged. Proposals expire after seven days.
 
 ## Tool contract
 
 | Tool | Scope | Result |
 | --- | --- | --- |
 | `list_my_lists` | `lists:read` | Member lists as ID and name, with `nextCursor` when there is another page. |
-| `get_list_context` | `lists:read` | List name, current group names and up to 100 items, including checked items. Pass `nextCursor` until it is null. |
-| `propose_items` | `proposals:create` | A proposal ID, item count, status and expiry. Up to 50 additions per call and 100 pending proposals per list. |
+| `get_list_context` | `lists:read` | List name, description, current group names and up to 100 items with their stable IDs, including checked items. Pass `nextCursor` until it is null. |
+| `propose_items` | `proposals:create` | Creates an additions-only proposal. |
+| `list_proposals` | `lists:read` | Reads pending proposals for an accessible list, with versions and requested changes. |
+| `propose_list_changes` | `proposals:create` | Creates a proposal containing up to 50 ordered additions, removals or moves. |
+| `update_proposal` | `proposals:create` | Replaces the complete changes in a pending proposal from the same connection and increments its version. |
 
-Agents should resolve an ambiguous list name, read all relevant context pages, skip open duplicates unless asked for more, and reuse group names exactly. If placement is unclear, ask where the items belong. For GENERAL pass an empty string. An unknown group returns `GROUP_NOT_FOUND` with the valid options. A stable optional `requestId` makes an identical retry return the existing proposal. Proposing items has no effect on existing items. Only a List member reviewing the card can accept or reject it.
+Agents should resolve an ambiguous list name, read its description and all relevant context pages, skip open duplicates unless asked for more, and reuse group names exactly. Moves may change groups. Use `afterItemId: null` for the start of a group and omit the field on additions to append. If placement is unclear, ask where the items belong. For GENERAL pass an empty string. An unknown group returns `GROUP_NOT_FOUND` with the valid options. A stable optional `requestId` makes an identical retry return the existing proposal. Proposing items has no effect on existing items. Only a List member reviewing the card can accept or reject it.
 
 The endpoint uses stateless Streamable HTTP with the MCP SDK’s 2025 compatibility. Results include structured data and its JSON text representation so clients that read only text receive the same content. OAuth discovery is available at `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`. Clients use a bearer header. OAuth uses authorization code with S256 PKCE, 5-minute codes, 15-minute access tokens and rotating 30-day refresh tokens for clients granted `offline_access`. List stores credential hashes and validates the canonical resource and current account connection.
 

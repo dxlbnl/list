@@ -21,7 +21,9 @@ it('preserves old proposals and migration history through the expand and cleanup
 			migrate(db, { migrationsFolder: folder })
 		);
 		await db.execute(sql`insert into users (id) values (${list.createdBy})`);
-		await db.insert(schema.lists).values(list);
+		await db.execute(sql`
+			insert into lists (id, slug, name, created_by) values (${list.id}, ${list.slug}, ${list.name}, ${list.createdBy})
+		`);
 		await db.insert(schema.listUsers).values({ listId: list.id, userId: list.createdBy });
 		await db.execute(sql`insert into ai_links (id, list_id, token_hash) values ('old-link', ${list.id}, 'old-hash')`);
 		const proposed = JSON.stringify([{ name: 'Old item', groupName: '' }]);
@@ -44,6 +46,19 @@ it('preserves old proposals and migration history through the expand and cleanup
 			insert into ai_proposals (id, list_id, link_id, edit_token_hash, items, expires_at)
 			values ('old-app-write', ${list.id}, 'old-link', 'old-app-hash', ${proposed}::jsonb, now() + interval '1 day')
 		`);
+		await withMigrationsThrough('0004_remove_legacy_ai_links', async (folder: string) => {
+			await expect(migrateListDb(db, folder)).resolves.toBe(1);
+		});
+		const { rows: legacyTables } = await db.execute(sql`select to_regclass('public.ai_links') as name`);
+		expect(legacyTables).toEqual([{ name: null }]);
+		const { rows: legacyColumns } = await db.execute(sql`
+			select column_name from information_schema.columns
+			where table_name = 'ai_proposals' and column_name in ('link_id', 'edit_token_hash')
+		`);
+		expect(legacyColumns).toEqual([]);
+		await expect(migrateListDb(db)).resolves.toBe(readMigrationFiles({ migrationsFolder }).length - 5);
+		expect((await db.select().from(schema.lists))[0].description).toBe('');
+
 		await db.insert(schema.aiConnections).values({
 			id: 'new-connection', userId: list.createdBy, clientId: 'client', scopes: ['proposals:create'], activatedAt: new Date()
 		});
@@ -55,16 +70,6 @@ it('preserves old proposals and migration history through the expand and cleanup
 			version: 1, decision: 'accepted'
 		}))).toMatchObject({ status: 'accepted' });
 
-		await withMigrationsThrough('0004_remove_legacy_ai_links', async (folder: string) => {
-			await expect(migrateListDb(db, folder)).resolves.toBe(1);
-		});
-		const { rows: legacyTables } = await db.execute(sql`select to_regclass('public.ai_links') as name`);
-		expect(legacyTables).toEqual([{ name: null }]);
-		const { rows: legacyColumns } = await db.execute(sql`
-			select column_name from information_schema.columns
-			where table_name = 'ai_proposals' and column_name in ('link_id', 'edit_token_hash')
-		`);
-		expect(legacyColumns).toEqual([]);
 		expect(await db.select().from(schema.aiProposals)).toContainEqual(expect.objectContaining({
 			id: 'old-reviewed', status: 'rejected', version: 4, connectionId: null
 		}));
@@ -72,7 +77,6 @@ it('preserves old proposals and migration history through the expand and cleanup
 			version: 3, decision: 'accepted'
 		}))).resolves.toMatchObject({ status: 'accepted', version: 4 });
 		expect((await db.select().from(schema.items)).map(({ name }) => name).sort()).toEqual(['New item', 'Old item']);
-		await expect(migrateListDb(db)).resolves.toBe(2);
 		const { rows: legacyActivity } = await db.execute(sql`select last_activity_at from users where id = ${list.createdBy}`);
 		expect(legacyActivity).toEqual([{ last_activity_at: null }]);
 		const { rows: cursorIndexes } = await db.execute(sql`

@@ -13,6 +13,7 @@ export const GET: RequestHandler = async ({ locals }) => {
 			id: lists.id,
 			slug: lists.slug,
 			name: lists.name,
+			description: lists.description,
 			createdBy: lists.createdBy,
 			createdAt: lists.createdAt
 		})

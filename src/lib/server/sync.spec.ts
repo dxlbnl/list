@@ -215,3 +215,25 @@ it('keeps one owner membership when concurrent creates are retried', async () =>
 		await h.close();
 	}
 }, 30_000);
+
+it('syncs the latest list description and preserves it when older clients omit the field', async () => {
+	const h = await createTestDb();
+	try {
+		await seedListMember(h);
+		const operation = (id: string, description?: string): SyncOperation => ({
+			id, entity: 'list', type: 'UPDATE', data: {
+				id: LIST, slug: 'groceries', name: 'Groceries', description,
+				created_at: '2026-01-01T00:00:00Z'
+			}
+		});
+		const ordered = 'Produce, meat, bread, pantry, eggs, frozen';
+		const update = await processSyncBatch(h.db, USER, [operation('first', 'First draft'), operation('second', ordered)]);
+		expect(update.changes.lists).toContainEqual(expect.objectContaining({ id: LIST, description: ordered }));
+		await processSyncBatch(h.db, USER, [operation('older-client')]);
+		expect((await h.db.select().from(lists))[0].description).toBe(ordered);
+		await processSyncBatch(h.db, USER, [operation('clear', '')]);
+		expect((await h.db.select().from(lists))[0].description).toBe('');
+	} finally {
+		await h.close();
+	}
+}, 30_000);

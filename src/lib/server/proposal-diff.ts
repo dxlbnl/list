@@ -1,0 +1,123 @@
+import { and, asc, eq, isNull } from 'drizzle-orm';
+import { error } from '@sveltejs/kit';
+import { nanoid } from '$lib/utils';
+import { syncOperationSchema, type ProposalChange, type ProposalDiff, type SyncOperation } from '$lib/validations';
+import type { AiDb } from './ai';
+import { items, lists } from './db/schema';
+import { processSyncBatch } from './sync';
+
+type ListItem = typeof items.$inferSelect;
+type DiffGroup = ProposalDiff['groups'][number];
+
+export class ProposalListConflict extends Error {
+	constructor() {
+		super('The list changed after this proposal was prepared. Ask the agent to revise the proposal before applying it.');
+	}
+}
+
+function readItems(db: AiDb, listId: string) {
+	return db.select().from(items).where(and(eq(items.listId, listId), isNull(items.deletedAt)))
+		.orderBy(asc(items.rank), asc(items.id));
+}
+
+function groupItems(rows: ListItem[], group: string): DiffGroup['before'] {
+	return rows.filter((item) => (item.groupName ?? '') === group)
+		.map(({ id, name, done, updatedSeq }) => ({ id, name, done, updatedSeq }));
+}
+
+export async function buildProposalDiff(db: AiDb, listId: string, changes: ProposalChange[], title?: string): Promise<ProposalDiff> {
+	const rows = await readItems(db, listId);
+	const byId = new Map(rows.map((item) => [item.id, item]));
+	const groupNames = new Set(rows.map((item) => item.groupName ?? ''));
+	const groups = new Map<string, DiffGroup>();
+	const positions = new Map(rows.map((item) => [item.id, item.groupName ?? '']));
+	const targets = new Set<string>();
+
+	function group(name: string) {
+		const existing = groups.get(name);
+		if (existing) return existing;
+		if (name && !groupNames.has(name)) error(400, 'Use an existing group or General');
+		const before = groupItems(rows, name);
+		const next = { name, before, after: before.map(({ id, name, done }) => ({ id, name, done })) };
+		groups.set(name, next);
+		return next;
+	}
+
+	function position(items: DiffGroup['after'], afterItemId: string | null | undefined) {
+		if (afterItemId === undefined) return items.length;
+		if (afterItemId === null) return 0;
+		const index = items.findIndex(({ id }) => id === afterItemId);
+		if (index === -1) error(400, 'The placement item must be in the destination group');
+		return index + 1;
+	}
+
+	for (const change of changes) {
+		if (change.type === 'add') {
+			const destination = group(change.groupName).after;
+			destination.splice(position(destination, change.afterItemId), 0, {
+				id: nanoid(), name: change.name, done: false
+			});
+			continue;
+		}
+		const item = byId.get(change.itemId);
+		const currentGroup = positions.get(change.itemId);
+		if (!item || currentGroup === undefined) error(404, 'Item not found on this list');
+		if (targets.has(change.itemId)) error(400, 'Use one change per existing item');
+		targets.add(change.itemId);
+		const source = group(currentGroup).after;
+		const index = source.findIndex(({ id }) => id === change.itemId);
+		const [removed] = source.splice(index, 1);
+		if (change.type === 'remove') {
+			positions.delete(change.itemId);
+			continue;
+		}
+		const destinationGroup = change.groupName ?? currentGroup;
+		const destination = group(destinationGroup).after;
+		destination.splice(position(destination, change.afterItemId), 0, removed);
+		positions.set(change.itemId, destinationGroup);
+	}
+	const ordered = [...groups.values()].sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name));
+	const changed = ordered.filter(({ before, after }) => before.length !== after.length ||
+		before.some(({ id }, index) => id !== after[index]?.id));
+	if (!changed.length) error(400, 'The proposal would leave the list as it is');
+	return { title, changes, groups: changed };
+}
+
+export async function applyProposalDiff(db: AiDb, listId: string, userId: string, diff: ProposalDiff) {
+	// Lock the list against new item inserts and lock current rows before checking the reviewed snapshot.
+	await db.select({ id: lists.id }).from(lists).where(eq(lists.id, listId)).for('update');
+	const rows = await readItems(db, listId).for('update');
+	for (const { name, before } of diff.groups) {
+		const current = groupItems(rows, name);
+		if (before.length !== current.length || before.some((item, index) =>
+			item.id !== current[index].id || item.updatedSeq !== current[index].updatedSeq)) {
+			throw new ProposalListConflict();
+		}
+	}
+	const finalIds = new Set(diff.groups.flatMap(({ after }) => after.map(({ id }) => id)));
+	const existing = new Map(rows.map((item) => [item.id, item]));
+	const now = Date.now();
+	const operations: SyncOperation[] = [];
+	for (const { before, after, name } of diff.groups) {
+		for (const { id } of before) {
+			if (finalIds.has(id)) continue;
+			const updatedAt = new Date(Math.max(now, existing.get(id)!.updatedAt.getTime() + 1));
+			operations.push(syncOperationSchema.parse({
+				id: nanoid(), entity: 'item', type: 'UPDATE', data: { id, updatedAt, deletedAt: updatedAt }
+			}));
+		}
+		for (const [index, item] of after.entries()) {
+			const old = existing.get(item.id);
+			const rank = (index + 1) * 1024;
+			if (old && old.rank === rank && (old.groupName ?? '') === name) continue;
+			const updatedAt = new Date(Math.max(now, old ? old.updatedAt.getTime() + 1 : now));
+			operations.push(syncOperationSchema.parse({
+				id: nanoid(), entity: 'item', type: old ? 'UPDATE' : 'INSERT',
+				data: old ? { id: item.id, groupName: name, rank, updatedAt } :
+					{ ...item, listId, groupName: name, rank, updatedAt }
+			}));
+		}
+	}
+	const result = await processSyncBatch(db, userId, operations);
+	if (result.results.some((operation) => operation.status !== 'success')) throw new ProposalListConflict();
+}

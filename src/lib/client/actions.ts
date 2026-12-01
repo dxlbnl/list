@@ -3,7 +3,7 @@ import { db, type LocalList, type LocalItem } from '$lib/client/db';
 import { slugify, isReservedSlug, nanoid } from '$lib/utils';
 import { syncManager } from './sync.svelte';
 import { now as hlcNow } from './hlc';
-import { aiListStateSchema, aiProposalSchema, type AiDecision } from '$lib/validations';
+import { aiListStateSchema, aiProposalSchema, listDescriptionSchema, type AiDecision } from '$lib/validations';
 import { z } from 'zod';
 
 export async function createList(name: string, userId: string) {
@@ -40,6 +40,19 @@ export async function createList(name: string, userId: string) {
 
 	syncManager.processQueue();
 	return id;
+}
+
+export async function updateListDescription(listId: string, value: string) {
+	const description = listDescriptionSchema.parse(value);
+	await db.transaction('rw', db.lists, db.syncQueue, async () => {
+		const list = await db.lists.get(listId);
+		if (!list) throw new Error('List not found.');
+		await db.lists.update(listId, { description });
+		await db.syncQueue.add({
+			id: nanoid(), entity: 'list', type: 'UPDATE', data: { ...list, description }, timestamp: Date.now()
+		});
+	});
+	void syncManager.processQueue();
 }
 
 export async function addItem(listId: string, name: string, groupName: string = "") {
@@ -200,6 +213,7 @@ export async function shareList(listId: string, expiresAt: string | null) {
 }
 
 export class AiProposalConflict extends Error {}
+export class AiProposalListConflict extends AiProposalConflict {}
 
 export class AiProposalGroupConflict extends AiProposalConflict {
 	constructor(public missingGroups: string[], public groups: string[]) {
@@ -226,7 +240,9 @@ export async function decideAiProposal(listId: string, proposalId: string, decis
 		method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(decision)
 	});
 	if (response.status === 409) {
-		const conflict = groupConflictSchema.safeParse(await response.json().catch(() => null));
+		const body = await response.json().catch(() => null);
+		if (body?.code === 'LIST_CHANGED') throw new AiProposalListConflict(body.message);
+		const conflict = groupConflictSchema.safeParse(body);
 		if (conflict.success) throw new AiProposalGroupConflict(conflict.data.missingGroups, conflict.data.groups);
 		throw new AiProposalConflict();
 	}
