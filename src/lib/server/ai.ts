@@ -134,9 +134,9 @@ export async function reviseConnectedProposal(
 	await requireActiveConnection(db, connectionId, userId, 'proposals:create');
 	await requireMember(db, input.listId, userId);
 	const [proposal] = await db.select().from(aiProposals).where(and(
-		eq(aiProposals.id, input.proposalId), eq(aiProposals.connectionId, connectionId), activeProposals(input.listId)
+		eq(aiProposals.id, input.proposalId), activeProposals(input.listId)
 	)).for('update');
-	if (!proposal) error(404, 'Pending proposal from this connection not found');
+	if (!proposal) error(404, 'Pending proposal not found');
 	if (proposal.version !== input.version) error(409, 'Proposal changed. Read the current version before trying again.');
 	const diff = await buildProposalDiff(db, input.listId, input.changes, input.title ?? proposal.diff?.title);
 	const [updated] = await db.update(aiProposals).set({ diff, items: [], version: proposal.version + 1 })
@@ -161,8 +161,10 @@ export async function decideProposal(
 	if (!found) error(404, 'Proposal not found');
 	const row = await expireProposal(db, found);
 	const { decision, version, groupOverrides } = input;
-	if (row.status === decision && row.version === version + 1) return aiProposalSchema.parse(row);
-	if (row.status !== 'pending' || row.version !== version) return null;
+	if (row.status === decision && (decision === 'rejected' || row.version === version + 1)) {
+		return aiProposalSchema.parse(row);
+	}
+	if (row.status !== 'pending' || (decision === 'accepted' && row.version !== version)) return null;
 
 	let proposed = row.items;
 	if (decision === 'accepted' && row.diff) {
@@ -201,7 +203,7 @@ export async function decideProposal(
 			throw new Error('AI acceptance sync failed');
 		}
 	}
-	const [updated] = await db.update(aiProposals).set({ items: proposed, status: decision, version: version + 1 })
+	const [updated] = await db.update(aiProposals).set({ items: proposed, status: decision, version: row.version + 1 })
 		.where(eq(aiProposals.id, id)).returning();
 	return aiProposalSchema.parse(updated);
 }

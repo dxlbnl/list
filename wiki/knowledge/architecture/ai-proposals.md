@@ -11,7 +11,7 @@ List exposes one remote MCP endpoint at `/mcp`. Add it in a chat app as an OAuth
 
 A list owner can write a purpose or ordering preference in **List settings → Description**. It is shared with list members and included in the authorized MCP context.
 
-The proposal card shows additions, removals and moves grouped by the affected list groups. **After applying** previews the resulting order. Applying a proposal commits its changes together through normal sync. If the list changed in a group included in the diff, ask the agent to revise the proposal before applying it. If the agent revises a pending proposal, review the new version before accepting. Existing additions-only proposals retain their review workflow. A rejected or expired proposal leaves the list unchanged. Proposals expire after seven days.
+The proposal card shows additions, removals and moves grouped by the affected list groups. **After applying** previews the resulting order. Applying a proposal commits its changes together through normal sync. If the list changed in a group included in the diff, ask the agent to revise the proposal before applying it. Open proposal cards refresh automatically when an agent revises them. Acceptance checks the version shown in the card. Members can reject a pending proposal even if a newer revision arrived. Additions-only proposals use the same diff view. A rejected or expired proposal leaves the list unchanged. Proposals expire after seven days.
 
 ## Tool contract
 
@@ -22,7 +22,7 @@ The proposal card shows additions, removals and moves grouped by the affected li
 | `propose_items` | `proposals:create` | Creates an additions-only proposal. |
 | `list_proposals` | `lists:read` | Reads pending proposals for an accessible list, with versions and requested changes. |
 | `propose_list_changes` | `proposals:create` | Creates a proposal containing up to 50 ordered additions, removals or moves. |
-| `update_proposal` | `proposals:create` | Replaces the complete changes in a pending proposal from the same connection and increments its version. |
+| `update_proposal` | `proposals:create` | Replaces the complete changes in any pending proposal on an accessible list and increments its version. |
 
 Agents should resolve an ambiguous list name, read its description and all relevant context pages, skip open duplicates unless asked for more, and reuse group names exactly. Moves may change groups. Use `afterItemId: null` for the start of a group and omit the field on additions to append. If placement is unclear, ask where the items belong. For GENERAL pass an empty string. An unknown group returns `GROUP_NOT_FOUND` with the valid options. A stable optional `requestId` makes an identical retry return the existing proposal. Proposing items has no effect on existing items. Only a List member reviewing the card can accept or reject it.
 

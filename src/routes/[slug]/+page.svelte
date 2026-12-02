@@ -388,7 +388,7 @@
 			/>
 		</div>
 
-		{#key data.listId}<AiPanel listId={data.listId} />{/key}
+		{#key data.listId}<AiPanel listId={data.listId} listName={($list ?? data.initialList).name} listItems={$items} />{/key}
   <section class="items-section">
 			{#if syncManager.activePulls.includes(data.listId) && (!$items || $items.length === 0)}
 				<LoadingState message="FETCHING LIST DATA" />
