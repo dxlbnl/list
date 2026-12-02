@@ -1,30 +1,34 @@
 <script lang="ts">
 	import type { ProposalDiff } from '$lib/validations';
+	import { restoreRemovedItems } from '$lib/proposal-selection';
 
-	let { diff, excluded, disabled, onToggleAddition }: {
+	let { diff, excluded, disabled, onToggleChange }: {
 		diff: ProposalDiff;
 		excluded: ReadonlySet<string>;
 		disabled: boolean;
-		onToggleAddition: (id: string) => void;
+		onToggleChange: (id: string) => void;
 	} = $props();
 	let showResult = $state(false);
 	const before = $derived(new Map(diff.groups.flatMap((group) =>
 		group.before.map((item, index) => [item.id, { group: group.name, index }] as const)
 	)));
-	const finalIds = $derived(new Set(diff.groups.flatMap((group) => group.after.map(({ id }) => id))));
 	const movedIds = $derived(new Set(diff.changes.flatMap((change) => change.type === 'move' ? [change.itemId] : [])));
+	const removedIds = $derived(new Set(diff.changes.flatMap((change) => change.type === 'remove' ? [change.itemId] : [])));
+	const keptIds = $derived(new Set([...excluded].filter((id) => removedIds.has(id))));
 
 	function groupLabel(name: string) {
 		return name || 'General';
 	}
 
 	function rows(group: ProposalDiff['groups'][number]) {
-		const after = showResult ? group.after.filter(({ id }) => !excluded.has(id)) : group.after;
-		let destination = 0;
-		const result = after.map((item) => {
+		const after = restoreRemovedItems(group, group.after.filter(({ id }) => !excluded.has(id)), keptIds);
+		const positions = new Map(after.map(({ id }, index) => [id, index + 1]));
+		const visible = showResult ? after : restoreRemovedItems(group, group.after, removedIds);
+		return visible.map((item) => {
 			const source = before.get(item.id);
-			const kind = !source ? 'add' : movedIds.has(item.id) ? 'move' : 'same';
-			if (!excluded.has(item.id)) destination++;
+			const kind = !source ? 'add' : !showResult && removedIds.has(item.id) ? 'remove' :
+				movedIds.has(item.id) ? 'move' : 'same';
+			const destination = positions.get(item.id) ?? 0;
 			const detail = kind === 'move' && source
 				? source.group === group.name
 					? `${source.index + 1} → ${destination}`
@@ -32,18 +36,9 @@
 				: '';
 			const marker = kind === 'move' && source
 				? source.group !== group.name ? '↔' : source.index + 1 <= destination ? '↓' : '↑'
-				: kind === 'add' ? '+' : '·';
+				: kind === 'add' ? '+' : kind === 'remove' ? '−' : '·';
 			return { ...item, destination, kind, detail, marker };
 		});
-		if (showResult) return result;
-		const removed = group.before.filter(({ id }) => !finalIds.has(id));
-		for (const item of removed) {
-			const originalPosition = before.get(item.id)!.index;
-			const next = group.before.slice(originalPosition + 1).find(({ id }) => group.after.some((row) => row.id === id));
-			const index = next ? result.findIndex(({ id }) => id === next.id) : result.length;
-			result.splice(index, 0, { ...item, destination: 0, kind: 'remove', detail: 'Remove', marker: '−' });
-		}
-		return result;
 	}
 	function visibleRows(group: ProposalDiff['groups'][number]) {
 		const all = rows(group);
@@ -70,16 +65,16 @@
 					<li class:add={!showResult && row.kind === 'add'} class:remove={!showResult && row.kind === 'remove'}
 						class:excluded={!showResult && excluded.has(row.id)}
 						class:move={!showResult && row.kind === 'move'}>
-						{#if !showResult && row.kind === 'add'}
-							<button type="button" class="addition-toggle" aria-pressed={!excluded.has(row.id)} {disabled}
-								onclick={() => onToggleAddition(row.id)}>
-								<span class="mono marker" aria-hidden="true">+</span>
-								<span class="sr-only">Add </span>
-								<span class:checked={excluded.has(row.id)}>{row.name}</span>
+						{#if !showResult && (row.kind === 'add' || row.kind === 'remove')}
+							<button type="button" class="change-toggle" aria-pressed={!excluded.has(row.id)} {disabled}
+								onclick={() => onToggleChange(row.id)}>
+								<span class="mono marker" aria-hidden="true">{row.marker}</span>
+								<span class="sr-only">{row.kind === 'add' ? 'Add ' : 'Remove '}</span>
+								<span class:checked={row.kind === 'add' ? excluded.has(row.id) : !excluded.has(row.id)}>{row.name}</span>
 							</button>
 						{:else}
 							<span class="mono marker" aria-hidden="true">{showResult ? row.destination : row.marker}</span>
-							<span class:checked={row.done}>{#if row.kind === 'remove'}<s>{row.name}</s>{:else}{row.name}{/if}</span>
+							<span class:checked={row.done}>{row.name}</span>
 							{#if !showResult && row.detail}
 								<small>{#if row.kind === 'move'}<span class="sr-only">Move </span>{/if}{row.detail}</small>
 							{/if}
@@ -100,7 +95,7 @@
 	.diff-view[aria-pressed='true'] { background: var(--bg-2); border-color: var(--fg-2); }
 	h3 { margin-bottom: var(--space-2); }
 	ul { list-style: none; padding: 0; display: grid; gap: 2px; }
-	li, .addition-toggle {
+	li, .change-toggle {
 		display: grid; grid-template-columns: minmax(1.25rem, max-content) minmax(0, 1fr) max-content; align-items: baseline;
 		gap: var(--space-2); padding: var(--space-2); min-height: 33px; border-radius: var(--radius-sm);
 	}
@@ -112,14 +107,14 @@
 	.remove { --change: light-dark(#9a2c3c, #ffa0aa); }
 	.move { --change: light-dark(#344f94, #abc0ff); }
 	.add, .remove, .move { background: color-mix(in srgb, var(--change) 11%, transparent); }
-	.add { display: block; padding: 0; }
-	.addition-toggle {
+	.add, .remove { display: block; padding: 0; }
+	.change-toggle {
 		width: 100%; min-height: 44px; border: 0; background: transparent; color: inherit;
 		font: inherit; text-align: start; cursor: pointer;
 	}
-	.addition-toggle:disabled { cursor: default; }
-	.addition-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
-	.add.excluded { --change: var(--fg-2); color: var(--fg-2); background: transparent; }
+	.change-toggle:disabled { cursor: default; }
+	.change-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+	.excluded { --change: var(--fg-2); color: var(--fg-2); background: transparent; }
 	.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 	@media (max-width: 400px) {
 		li small { max-width: 8ch; overflow-wrap: anywhere; }

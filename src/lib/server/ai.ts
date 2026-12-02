@@ -160,7 +160,7 @@ export async function decideProposal(
 	)).for('update');
 	if (!found) error(404, 'Proposal not found');
 	const row = await expireProposal(db, found);
-	const { decision, version, groupOverrides, excludedAdditionIds } = input;
+	const { decision, version, groupOverrides, excludedAdditionIds, excludedRemovalIds } = input;
 	const excluded = new Set(excludedAdditionIds);
 	if (row.status === decision && (decision === 'rejected' || row.version === version + 1)) {
 		return aiProposalSchema.parse(row);
@@ -170,8 +170,9 @@ export async function decideProposal(
 	let proposed = row.items;
 	let appliedItems: LocalItem[] | undefined;
 	if (decision === 'accepted' && row.diff) {
-		appliedItems = await applyProposalDiff(db, listId, userId!, row.diff, excluded);
+		appliedItems = await applyProposalDiff(db, listId, userId!, row.diff, excluded, new Set(excludedRemovalIds));
 	} else if (decision === 'accepted') {
+		if (excludedRemovalIds?.length) error(400, 'This proposal does not contain removals');
 		const selected = row.items.filter((_, index) => !excluded.delete(legacyProposalAdditionId(id, index)));
 		if (excluded.size) error(400, 'Only proposed additions can be skipped');
 		if (!selected.length) error(400, 'Select at least one change to apply');

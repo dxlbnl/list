@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { error } from '@sveltejs/kit';
 import { nanoid } from '$lib/utils';
+import { restoreRemovedItems } from '$lib/proposal-selection';
 import { syncOperationSchema, type ProposalChange, type ProposalDiff, type SyncOperation } from '$lib/validations';
 import type { AiDb } from './ai';
 import { items, lists } from './db/schema';
@@ -87,17 +88,20 @@ export async function buildProposalDiff(db: AiDb, listId: string, changes: Propo
 }
 
 export async function applyProposalDiff(
-	db: AiDb, listId: string, userId: string, diff: ProposalDiff, excluded = new Set<string>()
+	db: AiDb, listId: string, userId: string, diff: ProposalDiff,
+	excludedAdditions: ReadonlySet<string>, excludedRemovals: ReadonlySet<string>
 ) {
 	let groups = diff.groups;
-	if (excluded.size) {
+	if (excludedAdditions.size || excludedRemovals.size) {
 		const existingIds = new Set(groups.flatMap(({ before }) => before.map(({ id }) => id)));
 		const additionIds = new Set(groups.flatMap(({ after }) =>
 			after.filter(({ id }) => !existingIds.has(id)).map(({ id }) => id)
 		));
-		if ([...excluded].some((id) => !additionIds.has(id))) error(400, 'Only proposed additions can be skipped');
+		const removalIds = new Set(diff.changes.flatMap((change) => change.type === 'remove' ? [change.itemId] : []));
+		if ([...excludedAdditions].some((id) => !additionIds.has(id)) ||
+			[...excludedRemovals].some((id) => !removalIds.has(id))) error(400, 'Only proposed additions and removals can be skipped');
 		groups = groups.map((group) => ({
-			...group, after: group.after.filter(({ id }) => !excluded.has(id))
+			...group, after: restoreRemovedItems(group, group.after.filter(({ id }) => !excludedAdditions.has(id)), excludedRemovals)
 		})).filter(groupChanged);
 		if (!groups.length) error(400, 'Select at least one change to apply');
 	}

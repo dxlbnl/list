@@ -186,6 +186,34 @@ describe('AI proposal lifecycle', () => {
 		expect(names[names.indexOf(seeded.name) + 1]).toBe('Included');
 	});
 
+	it('keeps restored removals in place while applying the other removals and additions', async () => {
+		const groupName = 'Selective removal';
+		await h.db.insert(items).values([
+			{ ...seeded, id: 'keep-this', name: 'Keep', rank: 10, groupName },
+			{ ...seeded, id: 'remove-this', name: 'Remove', rank: 20, groupName },
+			{ ...seeded, id: 'keep-neighbor', name: 'Neighbor', rank: 30, groupName },
+			{ ...seeded, id: 'keep-last', name: 'Last original', rank: 40, groupName }
+		]);
+		const draft = await h.db.transaction((tx) => createConnectedProposal(tx, connection, list.createdBy, {
+			listId: list.id,
+			changes: [
+				{ type: 'remove', itemId: 'keep-this' },
+				{ type: 'remove', itemId: 'remove-this' },
+				{ type: 'remove', itemId: 'keep-last' },
+				{ type: 'add', name: 'New', groupName }
+			]
+		}));
+		const apply = (excludedRemovalIds: string[]) => h.db.transaction((tx) =>
+			decideProposal(tx, list.id, list.createdBy, draft.id, {
+				version: 1, decision: 'accepted', excludedRemovalIds
+			}));
+		await expect(apply(['keep-neighbor'])).rejects.toMatchObject({ status: 400 });
+		await expect(apply(['keep-this', 'keep-last'])).resolves.toMatchObject({ status: 'accepted' });
+		const group = await h.db.select().from(items).where(eq(items.groupName, groupName)).orderBy(items.rank);
+		expect(group.filter(({ deletedAt }) => !deletedAt).map(({ name }) => name)).toEqual(['Keep', 'Neighbor', 'Last original', 'New']);
+		expect(group.find(({ id }) => id === 'remove-this')?.deletedAt).toBeInstanceOf(Date);
+	});
+
 	it('caps pending proposals across connections and frees capacity on expiry', async () => {
 		const pending = await h.db.transaction((tx) => pendingProposals(tx, list.id, list.createdBy));
 		const [seed] = await h.db.select().from(aiProposals).where(eq(aiProposals.id, pending[0].id));
