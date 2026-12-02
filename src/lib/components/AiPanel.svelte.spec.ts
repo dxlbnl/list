@@ -35,10 +35,10 @@ it('groups the items and allows an explicit replacement on a small screen', asyn
 		.mockResolvedValueOnce({ ...proposal, status: 'accepted', version: 2 });
 	await page.viewport(390, 844);
 	render(AiPanel, { listId: list.id });
-	const general = page.getByRole('heading', { name: 'GENERAL' });
+	const general = page.getByRole('heading', { name: 'General' });
 	await expect.element(general).toBeVisible();
 	await expect.element(page.getByRole('heading', { name: 'Bakker' })).toBeVisible();
-	const accept = page.getByRole('button', { name: 'Accept' });
+	const accept = page.getByRole('button', { name: 'Apply 2 changes' });
 	await accept.click();
 	await expect.element(accept).toBeDisabled();
 	await page.getByRole('combobox', { name: 'Bakker' }).selectOptions('Markt');
@@ -55,9 +55,9 @@ it('refreshes a stale proposal and asks the member to review updated items', asy
 		{ ...proposal, version: 2, items: [{ name: 'Havermelk', groupName: '' }] }
 	]);
 	render(AiPanel, { listId: list.id });
-	await page.getByRole('button', { name: 'Accept' }).click();
+	await page.getByRole('button', { name: 'Apply 2 changes' }).click();
 	await expect.element(page.getByText('Havermelk', { exact: true })).toBeVisible();
-	await expect.element(page.getByRole('alert')).toHaveTextContent('Review the updated items before deciding.');
+	await expect.element(page.getByRole('alert')).toHaveTextContent('The proposal updated while you were applying it.');
 });
 
 it('defers polling while hidden or busy and preserves proposal feedback on resume', async () => {
@@ -69,14 +69,14 @@ it('defers polling while hidden or busy and preserves proposal feedback on resum
 	vi.mocked(decideAiProposal).mockReturnValue(new Promise((_, reject) => { rejectAction = reject; }));
 	const { unmount } = render(AiPanel, { listId: list.id });
 	try {
-		const timerIndex = setPolling.mock.calls.findIndex(([, delay]) => delay === 15000);
+		const timerIndex = setPolling.mock.calls.findIndex(([, delay]) => delay === 5000);
 		expect(timerIndex).toBeGreaterThanOrEqual(0);
 		const poll = setPolling.mock.calls[timerIndex][0] as () => void;
 		poll();
 		expect(getAiProposals).not.toHaveBeenCalled();
 		visibility.mockReturnValue('visible');
 		document.dispatchEvent(new Event('visibilitychange'));
-		await page.getByRole('button', { name: 'Accept' }).click();
+		await page.getByRole('button', { name: 'Apply 2 changes' }).click();
 
 		poll();
 		online.mockReturnValue(false);
@@ -123,19 +123,34 @@ it('shows a diff and previews the final order without applying it', async () => 
 	expect(decideAiProposal).not.toHaveBeenCalled();
 });
 
-it('requires a new review after the agent revises a pending proposal during polling', async () => {
+it('refreshes the same card automatically and lets the member reject the revision', async () => {
 	vi.mocked(getAiProposals).mockResolvedValueOnce([proposal]).mockResolvedValue([
 		{ ...proposal, version: 2, items: [{ name: 'Oat milk', groupName: '' }] }
 	]);
-	vi.mocked(decideAiProposal).mockResolvedValue({ ...proposal, status: 'accepted', version: 3 });
+	vi.mocked(decideAiProposal).mockResolvedValue({ ...proposal, status: 'rejected', version: 3 });
+	render(AiPanel, { listId: list.id, listName: 'Groceries' });
+	await expect.element(page.getByText('Melk', { exact: true })).toBeVisible();
+	await expect.element(page.getByText('Add', { exact: true }).first()).toBeVisible();
+	window.dispatchEvent(new Event('online'));
+	await expect.element(page.getByText('Oat milk', { exact: true })).toBeVisible();
+	await expect.element(page.getByText('Updated · v2')).toBeVisible();
+	await expect.element(page.getByRole('button', { name: 'Apply 1 change' })).toBeEnabled();
+	await expect.element(page.getByRole('button', { name: 'Review new version' })).not.toBeInTheDocument();
+	await page.getByRole('button', { name: 'Reject' }).click();
+	expect(decideAiProposal).toHaveBeenLastCalledWith(list.id, proposal.id, expect.objectContaining({ version: 2, decision: 'rejected' }));
+});
+
+it('allows rejection while polling and ignores the earlier response after rejection', async () => {
+	let sendPoll!: (data: typeof proposal[]) => void;
+	const polling = new Promise<typeof proposal[]>((resolve) => { sendPoll = resolve; });
+	vi.mocked(getAiProposals).mockResolvedValueOnce([proposal]).mockReturnValueOnce(polling);
+	vi.mocked(decideAiProposal).mockResolvedValue({ ...proposal, status: 'rejected', version: 2 });
 	render(AiPanel, { listId: list.id });
 	await expect.element(page.getByText('Melk', { exact: true })).toBeVisible();
 	window.dispatchEvent(new Event('online'));
-	const review = page.getByRole('button', { name: 'Review new version' });
-	await expect.element(review).toBeVisible();
-	await expect.element(page.getByRole('button', { name: 'Accept' })).toBeDisabled();
-	await review.click();
-	await expect.element(page.getByText('Oat milk', { exact: true })).toBeVisible();
-	await page.getByRole('button', { name: 'Accept' }).click();
-	expect(decideAiProposal).toHaveBeenLastCalledWith(list.id, proposal.id, expect.objectContaining({ version: 2 }));
+	await page.getByRole('button', { name: 'Reject' }).click();
+	await expect.element(page.getByText('Melk', { exact: true })).not.toBeInTheDocument();
+	sendPoll([proposal]);
+	await polling;
+	await expect.element(page.getByText('Melk', { exact: true })).not.toBeInTheDocument();
 });

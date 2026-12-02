@@ -122,9 +122,9 @@ describe('AI proposal lifecycle', () => {
 		await h.db.update(items).set({ name: 'Updated item', updatedSeq: sql`nextval('sync_seq')` }).where(eq(items.id, 'anchor'));
 		await expect(decide(draft.id)).rejects.toThrow('The list changed');
 		await expect(h.db.transaction((tx) => reviseConnectedProposal(tx, otherConnection, list.createdBy, {
-			listId: list.id, proposalId: draft.id, version: 1, changes: [...changes]
+			listId: unrelated.id, proposalId: draft.id, version: 1, changes: [...changes]
 		}))).rejects.toMatchObject({ status: 404 });
-		await expect(h.db.transaction((tx) => reviseConnectedProposal(tx, connection, list.createdBy, {
+		await expect(h.db.transaction((tx) => reviseConnectedProposal(tx, otherConnection, list.createdBy, {
 			listId: list.id, proposalId: draft.id, version: 1, changes: [...changes]
 		}))).resolves.toMatchObject({ id: draft.id, version: 2 });
 		await expect(decide(draft.id)).resolves.toBeNull();
@@ -132,6 +132,16 @@ describe('AI proposal lifecycle', () => {
 		const result = await h.db.select().from(items).where(eq(items.groupName, 'Diff group')).orderBy(items.rank);
 		expect(result.filter(({ deletedAt }) => !deletedAt).map(({ name }) => name)).toEqual([seeded.name, 'New addition', 'Updated item']);
 		expect(result.find(({ id }) => id === 'remove-me')?.deletedAt).toBeInstanceOf(Date);
+	});
+
+	it('rejects a pending proposal even when another connection has revised it', async () => {
+		const draft = await propose();
+		await h.db.transaction((tx) => reviseConnectedProposal(tx, otherConnection, list.createdBy, {
+			listId: list.id, proposalId: draft.id, version: 1, changes: [{ type: 'add', name: 'Updated', groupName: '' }]
+		}));
+		await expect(decide(draft.id, 1, 'accepted')).resolves.toBeNull();
+		await expect(decide(draft.id, 1, 'rejected')).resolves.toMatchObject({ status: 'rejected', version: 3 });
+		await expect(decide(draft.id, 1, 'rejected')).resolves.toMatchObject({ status: 'rejected', version: 3 });
 	});
 
 	it('caps pending proposals across connections and frees capacity on expiry', async () => {
