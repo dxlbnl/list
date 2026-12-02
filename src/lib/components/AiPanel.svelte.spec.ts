@@ -124,6 +124,28 @@ it('shows a diff and previews the final order without applying it', async () => 
 	expect(decideAiProposal).not.toHaveBeenCalled();
 });
 
+it('toggles additions, previews the selection and only applies selected items', async () => {
+	vi.mocked(decideAiProposal).mockResolvedValue({ ...proposal, status: 'accepted', version: 2 });
+	await page.viewport(390, 844);
+	render(AiPanel, { listId: list.id });
+	const milk = page.getByRole('button', { name: 'Add Melk' });
+	const bread = page.getByRole('button', { name: 'Add Brood' });
+	await expect.element(milk).toHaveAttribute('aria-pressed', 'true');
+	await milk.click();
+	await expect.element(milk).toHaveAttribute('aria-pressed', 'false');
+	await expect.element(milk.getByText('Melk')).toHaveStyle({ textDecorationLine: 'line-through' });
+	await bread.click();
+	await expect.element(page.getByRole('button', { name: 'Apply 0 changes' })).toBeDisabled();
+	await bread.click();
+	await page.getByRole('button', { name: 'After applying' }).click();
+	await expect.element(page.getByText('Melk', { exact: true })).not.toBeInTheDocument();
+	await expect.element(page.getByText('Brood', { exact: true })).toBeVisible();
+	await page.getByRole('button', { name: 'Apply 1 change' }).click();
+	expect(decideAiProposal).toHaveBeenCalledWith(list.id, proposal.id, expect.objectContaining({
+		version: 1, decision: 'accepted', excludedAdditionIds: ['proposal:addition:0']
+	}));
+});
+
 it('refreshes the same card automatically and lets the member reject the revision', async () => {
 	vi.mocked(getAiProposals).mockResolvedValueOnce([proposal]).mockResolvedValue([
 		{ ...proposal, version: 2, items: [{ name: 'Oat milk', groupName: '' }] }
@@ -135,6 +157,7 @@ it('refreshes the same card automatically and lets the member reject the revisio
 	await expect.element(addition.getByText('+', { exact: true })).toBeVisible();
 	expect(addition.element().querySelector('small')).toBeNull();
 	expect(addition.element().querySelector('.sr-only')?.textContent?.trim()).toBe('Add');
+	await page.getByRole('button', { name: 'Add Melk' }).click();
 	window.dispatchEvent(new Event('online'));
 	await expect.element(page.getByText('Oat milk', { exact: true })).toBeVisible();
 	await expect.element(page.getByText('Updated · v2')).toBeVisible();

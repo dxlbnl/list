@@ -5,6 +5,7 @@ import { world } from '$lib/test/fixtures';
 import { itemSchema, listSchema, mcpProposalInputSchema, aiDecisionSchema } from '$lib/validations';
 import { users, lists, listUsers, aiConnections, aiProposals, items } from './db/schema';
 import { createConnectedProposal, decideProposal, pendingProposals, reviseConnectedProposal } from './ai';
+import { legacyProposalAdditionId } from '$lib/proposal-additions';
 
 const list = world.generate(listSchema);
 const unrelated = world.generate(listSchema);
@@ -104,6 +105,18 @@ describe('AI proposal lifecycle', () => {
 		expect((await h.db.select().from(aiProposals).where(eq(aiProposals.id, proposal.id)))[0].status).toBe('pending');
 	});
 
+	it('accepts selected additions from legacy proposals and leaves skipped groups alone', async () => {
+		const draft = await propose();
+		const apply = (excludedAdditionIds: string[]) => h.db.transaction((tx) =>
+			decideProposal(tx, list.id, list.createdBy, draft.id, { version: 1, decision: 'accepted', excludedAdditionIds }));
+		const skipBread = legacyProposalAdditionId(draft.id, 1);
+		await expect(apply([legacyProposalAdditionId(draft.id, 0), skipBread])).rejects.toMatchObject({ status: 400 });
+		await expect(apply(['not-in-this-proposal'])).rejects.toMatchObject({ status: 400 });
+		await expect(apply([skipBread])).resolves.toMatchObject({
+			items: [{ name: 'Melk', groupName: '' }], appliedItems: [{ name: 'Melk' }]
+		});
+	});
+
 	it('applies a revised diff atomically and detects edits to affected rows', async () => {
 		await h.db.insert(items).values([
 			{ ...seeded, id: 'move-me', rank: 100, groupName: 'Diff group' },
@@ -149,6 +162,28 @@ describe('AI proposal lifecycle', () => {
 		await expect(decide(draft.id, 1, 'accepted')).resolves.toBeNull();
 		await expect(decide(draft.id, 1, 'rejected')).resolves.toMatchObject({ status: 'rejected', version: 3 });
 		await expect(decide(draft.id, 1, 'rejected')).resolves.toMatchObject({ status: 'rejected', version: 3 });
+	});
+
+	it('skips a proposed diff addition while applying the other changes in order', async () => {
+		const draft = await h.db.transaction((tx) => createConnectedProposal(tx, connection, list.createdBy, {
+			listId: list.id,
+			changes: [
+				{ type: 'add', name: 'Skipped', groupName: 'Bakker', afterItemId: null },
+				{ type: 'add', name: 'Included', groupName: 'Bakker', afterItemId: seeded.id }
+			]
+		}));
+		const skippedId = draft.diff!.groups[0].after[0].id;
+		const apply = (id: string) => h.db.transaction((tx) =>
+			decideProposal(tx, list.id, list.createdBy, draft.id, {
+				version: 1, decision: 'accepted', excludedAdditionIds: [id]
+			}));
+		await expect(apply(seeded.id)).rejects.toMatchObject({ status: 400 });
+		const result = await apply(skippedId);
+		expect(result?.status).toBe('accepted');
+		const group = await h.db.select().from(items).where(eq(items.groupName, 'Bakker')).orderBy(items.rank);
+		const names = group.map(({ name }) => name);
+		expect(names).not.toContain('Skipped');
+		expect(names[names.indexOf(seeded.name) + 1]).toBe('Included');
 	});
 
 	it('caps pending proposals across connections and frees capacity on expiry', async () => {

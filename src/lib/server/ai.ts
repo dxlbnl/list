@@ -5,6 +5,7 @@ import * as schema from './db/schema';
 import { aiConnections, aiProposals, items, lists, listUsers } from './db/schema';
 import { error } from '@sveltejs/kit';
 import { nanoid } from '$lib/utils';
+import { legacyProposalAdditionId } from '$lib/proposal-additions';
 import {
 	aiProposalSchema, syncOperationSchema, type AiDecision, type AiProposal,
 	type McpListCursor, type McpProposalInput, type McpDiffInput, type McpUpdateProposal, type LocalItem
@@ -159,7 +160,8 @@ export async function decideProposal(
 	)).for('update');
 	if (!found) error(404, 'Proposal not found');
 	const row = await expireProposal(db, found);
-	const { decision, version, groupOverrides } = input;
+	const { decision, version, groupOverrides, excludedAdditionIds } = input;
+	const excluded = new Set(excludedAdditionIds);
 	if (row.status === decision && (decision === 'rejected' || row.version === version + 1)) {
 		return aiProposalSchema.parse(row);
 	}
@@ -168,17 +170,21 @@ export async function decideProposal(
 	let proposed = row.items;
 	let appliedItems: LocalItem[] | undefined;
 	if (decision === 'accepted' && row.diff) {
-		appliedItems = await applyProposalDiff(db, listId, userId!, row.diff);
+		appliedItems = await applyProposalDiff(db, listId, userId!, row.diff, excluded);
 	} else if (decision === 'accepted') {
+		const selected = row.items.filter((_, index) => !excluded.delete(legacyProposalAdditionId(id, index)));
+		if (excluded.size) error(400, 'Only proposed additions can be skipped');
+		if (!selected.length) error(400, 'Select at least one change to apply');
+		proposed = selected;
 		const replacements = new Map(groupOverrides?.map(({ from, to }) => [from, to]));
 		if (groupOverrides?.length) {
 			const existing = await currentGroups(db, listId);
-			const source = new Set(row.items.map(({ groupName }) => groupName));
+			const source = new Set(selected.map(({ groupName }) => groupName));
 			if (replacements.size !== groupOverrides.length ||
 				groupOverrides.some(({ from }) => !source.has(from) || existing.includes(from))) {
 				error(409, 'The proposal groups changed. Refresh before reviewing');
 			}
-			proposed = row.items.map((item) => ({
+			proposed = selected.map((item) => ({
 				...item, groupName: replacements.get(item.groupName) ?? item.groupName
 			}));
 		}
@@ -186,7 +192,7 @@ export async function decideProposal(
 			await validateGroups(db, listId, proposed);
 		} catch (cause) {
 			if (!(cause instanceof ProposalGroupConflict)) throw cause;
-			const unresolved = [...new Set(row.items.flatMap(({ groupName }) =>
+			const unresolved = [...new Set(selected.flatMap(({ groupName }) =>
 				cause.missingGroups.includes(replacements.get(groupName) ?? groupName) ? [groupName] : []
 			))];
 			throw new ProposalGroupConflict(unresolved, cause.groups);

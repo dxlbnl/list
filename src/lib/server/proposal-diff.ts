@@ -9,6 +9,10 @@ import { processSyncWrites } from './sync';
 type ListItem = typeof items.$inferSelect;
 type DiffGroup = ProposalDiff['groups'][number];
 
+function groupChanged({ before, after }: DiffGroup) {
+	return before.length !== after.length || before.some(({ id }, index) => id !== after[index]?.id);
+}
+
 export class ProposalListConflict extends Error {
 	constructor() {
 		super('The list changed after this proposal was prepared. Ask the agent to revise the proposal before applying it.');
@@ -77,28 +81,42 @@ export async function buildProposalDiff(db: AiDb, listId: string, changes: Propo
 		positions.set(change.itemId, destinationGroup);
 	}
 	const ordered = [...groups.values()].sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name));
-	const changed = ordered.filter(({ before, after }) => before.length !== after.length ||
-		before.some(({ id }, index) => id !== after[index]?.id));
+	const changed = ordered.filter(groupChanged);
 	if (!changed.length) error(400, 'The proposal would leave the list as it is');
 	return { title, changes, groups: changed };
 }
 
-export async function applyProposalDiff(db: AiDb, listId: string, userId: string, diff: ProposalDiff) {
+export async function applyProposalDiff(
+	db: AiDb, listId: string, userId: string, diff: ProposalDiff, excluded = new Set<string>()
+) {
+	let groups = diff.groups;
+	if (excluded.size) {
+		const existingIds = new Set(groups.flatMap(({ before }) => before.map(({ id }) => id)));
+		const additionIds = new Set(groups.flatMap(({ after }) =>
+			after.filter(({ id }) => !existingIds.has(id)).map(({ id }) => id)
+		));
+		if ([...excluded].some((id) => !additionIds.has(id))) error(400, 'Only proposed additions can be skipped');
+		groups = groups.map((group) => ({
+			...group, after: group.after.filter(({ id }) => !excluded.has(id))
+		})).filter(groupChanged);
+		if (!groups.length) error(400, 'Select at least one change to apply');
+	}
+
 	// Lock the list against new item inserts and lock current rows before checking the reviewed snapshot.
 	await db.select({ id: lists.id }).from(lists).where(eq(lists.id, listId)).for('update');
 	const rows = await readItems(db, listId).for('update');
-	for (const { name, before } of diff.groups) {
+	for (const { name, before } of groups) {
 		const current = groupItems(rows, name);
 		if (before.length !== current.length || before.some((item, index) =>
 			item.id !== current[index].id || item.updatedSeq !== current[index].updatedSeq)) {
 			throw new ProposalListConflict();
 		}
 	}
-	const finalIds = new Set(diff.groups.flatMap(({ after }) => after.map(({ id }) => id)));
+	const finalIds = new Set(groups.flatMap(({ after }) => after.map(({ id }) => id)));
 	const existing = new Map(rows.map((item) => [item.id, item]));
 	const now = Date.now();
 	const operations: SyncOperation[] = [];
-	for (const { before, after, name } of diff.groups) {
+	for (const { before, after, name } of groups) {
 		for (const { id } of before) {
 			if (finalIds.has(id)) continue;
 			const updatedAt = new Date(Math.max(now, existing.get(id)!.updatedAt.getTime() + 1));
