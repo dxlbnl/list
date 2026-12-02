@@ -12,7 +12,8 @@
 	let message = $state('');
 	const blockedVersions = new SvelteMap<string, number>();
 	let loadFailed = $state(false);
-	let busy = $state(false);
+	let activeDecision = $state<{ id: string; decision: AiDecision['decision'] }>();
+	const busy = $derived(activeDecision !== undefined);
 	let refreshing = false;
 	let decisionGeneration = 0;
 	let resumeWhenIdle: (() => void) | undefined;
@@ -74,7 +75,7 @@
 	async function decide(proposal: AiProposal, decision: AiDecision['decision']) {
 		if (busy) return;
 		decisionGeneration++;
-		busy = true;
+		activeDecision = { id: proposal.id, decision };
 		message = '';
 		try {
 			const groupOverrides = decision === 'accepted' && reassignment?.id === proposal.id
@@ -109,7 +110,7 @@
 				message = cause instanceof Error ? cause.message : 'Could not review the AI proposal.';
 			}
 		} finally {
-			busy = false;
+			activeDecision = undefined;
 			resumeWhenIdle?.();
 		}
 	}
@@ -147,7 +148,7 @@
 		{#each proposals as proposal (proposal.id)}
 			{@const replacements = reassignment?.id === proposal.id ? reassignment : undefined}
 			{@const diff = displayDiff(proposal)}
-			<article class="ai-proposals-card">
+			<article class="ai-proposals-card" aria-busy={activeDecision?.id === proposal.id}>
 				<div class="ai-proposals-title">
 					<div>
 						{#if listName}<p class="ai-proposals-listname mono tiny uppercase tracking-widest">{listName}</p>{/if}
@@ -178,8 +179,8 @@
 				<footer class="ai-proposals-actions">
 					<p class="tiny muted">Expires {proposal.expiresAt.toLocaleDateString()}</p>
 					<div>
-						<button class="btn-primary ai-proposals-secondary" disabled={busy} onclick={() => decide(proposal, 'rejected')}>Reject</button>
-						<button class="btn-primary" disabled={busy || blockedVersions.get(proposal.id) === proposal.version || replacements?.groups.some(({ to }) => to === undefined)} onclick={() => decide(proposal, 'accepted')}>Apply {diff.changes.length} {diff.changes.length === 1 ? 'change' : 'changes'}</button>
+						<button class="btn-primary ai-proposals-secondary" disabled={busy} onclick={() => decide(proposal, 'rejected')}>{activeDecision?.id === proposal.id && activeDecision.decision === 'rejected' ? 'Rejecting…' : 'Reject'}</button>
+						<button class="btn-primary" disabled={busy || blockedVersions.get(proposal.id) === proposal.version || replacements?.groups.some(({ to }) => to === undefined)} onclick={() => decide(proposal, 'accepted')}>{activeDecision?.id === proposal.id && activeDecision.decision === 'accepted' ? 'Applying…' : `Apply ${diff.changes.length} ${diff.changes.length === 1 ? 'change' : 'changes'}`}</button>
 					</div>
 				</footer>
 

@@ -29,12 +29,7 @@ function rowsOf(result: unknown): Record<string, unknown>[] {
 	return [];
 }
 
-export async function processSyncBatch(
-	db: SyncExecutor,
-	userId: string,
-	operations: SyncOperation[],
-	cursor = 0
-): Promise<{ results: SyncResult[]; changes: { items: Record<string, unknown>[]; lists: Record<string, unknown>[] }; cursor: number }> {
+export async function processSyncWrites(db: SyncExecutor, userId: string, operations: SyncOperation[]) {
 	// 1. PREPARE JSON BATCHES (data is already transformed to DB shape by Zod).
 	const itemUpsertsJson = JSON.stringify(
 		operations
@@ -190,6 +185,17 @@ export async function processSyncBatch(
 		if (op.entity === 'item' && writtenItemIds.has(entityId)) return { id: op.id, status: 'success' };
 		return { id: op.id, status: 'ignored' };
 	});
+
+	return { results, writtenItemIds: [...writtenItemIds] };
+}
+
+export async function processSyncBatch(
+	db: SyncExecutor,
+	userId: string,
+	operations: SyncOperation[],
+	cursor = 0
+): Promise<{ results: SyncResult[]; changes: { items: Record<string, unknown>[]; lists: Record<string, unknown>[] }; cursor: number }> {
+	const { results } = await processSyncWrites(db, userId, operations);
 
 	// Delta pull folded into the push response, in ONE query: the member-visible item + list rows
 	// changed since the caller's cursor (updated_seq) as JSON arrays, plus the new high-water cursor —

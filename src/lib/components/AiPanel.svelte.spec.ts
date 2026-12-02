@@ -77,6 +77,7 @@ it('defers polling while hidden or busy and preserves proposal feedback on resum
 		visibility.mockReturnValue('visible');
 		document.dispatchEvent(new Event('visibilitychange'));
 		await page.getByRole('button', { name: 'Apply 2 changes' }).click();
+		await expect.element(page.getByRole('button', { name: 'Applying…' })).toBeDisabled();
 
 		poll();
 		online.mockReturnValue(false);
@@ -148,7 +149,11 @@ it('allows rejection while polling and ignores the earlier response after reject
 	render(AiPanel, { listId: list.id });
 	await expect.element(page.getByText('Melk', { exact: true })).toBeVisible();
 	window.dispatchEvent(new Event('online'));
+	let finishReject!: (result: typeof proposal) => void;
+	vi.mocked(decideAiProposal).mockReturnValueOnce(new Promise((resolve) => { finishReject = resolve; }));
 	await page.getByRole('button', { name: 'Reject' }).click();
+	await expect.element(page.getByRole('button', { name: 'Rejecting…' })).toBeDisabled();
+	finishReject({ ...proposal, status: 'rejected', version: 2 });
 	await expect.element(page.getByText('Melk', { exact: true })).not.toBeInTheDocument();
 	sendPoll([proposal]);
 	await polling;

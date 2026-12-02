@@ -241,13 +241,22 @@ class SyncManager {
 	}
 
 	/** Skip pending edits and stale server echoes, atomically with the local write. */
-	async applyServerItem(candidate: LocalItem, pending?: Set<string>): Promise<void> {
+	async applyServerItem(candidate: LocalItem, pending?: Set<string>, database = this.db): Promise<void> {
 		hlcObserve(candidate.updatedAt);
-		await this.db.transaction('rw', this.db.syncQueue, this.db.items, async () => {
-			if (pending ? pending.has(candidate.id) : await this.isOperationPending(candidate.id)) return;
-			const local = await this.db.items.get(candidate.id);
+		await database.transaction('rw', database.syncQueue, database.items, async () => {
+			if (pending ? pending.has(candidate.id) : await database.syncQueue.where('data.id').equals(candidate.id).first()) return;
+			const local = await database.items.get(candidate.id);
 			if (local && local.updatedAt >= candidate.updatedAt) return;
-			await this.db.items.put(candidate);
+			await database.items.put(candidate);
+		});
+	}
+
+	/** Use the committed response without advancing the account-wide sync cursor. */
+	async applyProposalItems(items: LocalItem[]): Promise<void> {
+		const database = this.db;
+		await database.transaction('rw', database.syncQueue, database.items, async () => {
+			const pending = new Set<string>(await database.syncQueue.orderBy('data.id').uniqueKeys() as string[]);
+			for (const item of items) await this.applyServerItem(item, pending, database);
 		});
 	}
 

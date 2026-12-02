@@ -204,6 +204,9 @@ export const aiProposalSchema = z.object({
  expiresAt: z.coerce.date()
 });
 export type AiProposal = z.infer<typeof aiProposalSchema>;
+export const aiDecisionResultSchema = aiProposalSchema.extend({
+	appliedItems: z.array(itemSchema).optional()
+});
 
 export const aiListStateSchema = z.object({
  proposals: z.array(aiProposalSchema)

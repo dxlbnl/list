@@ -1,10 +1,10 @@
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { error } from '@sveltejs/kit';
 import { nanoid } from '$lib/utils';
 import { syncOperationSchema, type ProposalChange, type ProposalDiff, type SyncOperation } from '$lib/validations';
 import type { AiDb } from './ai';
 import { items, lists } from './db/schema';
-import { processSyncBatch } from './sync';
+import { processSyncWrites } from './sync';
 
 type ListItem = typeof items.$inferSelect;
 type DiffGroup = ProposalDiff['groups'][number];
@@ -118,6 +118,17 @@ export async function applyProposalDiff(db: AiDb, listId: string, userId: string
 			}));
 		}
 	}
-	const result = await processSyncBatch(db, userId, operations);
-	if (result.results.some((operation) => operation.status !== 'success')) throw new ProposalListConflict();
+	return writeProposalItems(db, listId, userId, operations);
+}
+
+export async function writeProposalItems(db: AiDb, listId: string, userId: string, operations: SyncOperation[]) {
+	const { results, writtenItemIds } = await processSyncWrites(db, userId, operations);
+	if (results.some(({ status }) => status !== 'success')) throw new ProposalListConflict();
+	if (!writtenItemIds.length) return [];
+
+	return (await db.select({
+		id: items.id, listId: items.listId, name: items.name, groupName: items.groupName,
+		rank: items.rank, done: items.done, deletedAt: items.deletedAt, updatedAt: items.updatedAt
+	}).from(items).where(and(eq(items.listId, listId), inArray(items.id, writtenItemIds))))
+		.map((item) => ({ ...item, groupName: item.groupName ?? '' }));
 }
