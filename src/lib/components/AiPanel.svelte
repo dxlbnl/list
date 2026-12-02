@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { AiProposalConflict, AiProposalGroupConflict, AiProposalListConflict, decideAiProposal, getAiProposals } from '$lib/client/actions';
 	import AiProposalDiff from './AiProposalDiff.svelte';
 	import type { AiDecision, AiProposal, LocalItem, ProposalDiff } from '$lib/validations';
+	import { legacyProposalAdditionId } from '$lib/proposal-additions';
 
 	let { listId, listName, listItems = [] }: {
 		listId: string; listName?: string; listItems?: LocalItem[]
@@ -11,6 +12,8 @@
 	let proposals = $state<AiProposal[]>([]);
 	let message = $state('');
 	const blockedVersions = new SvelteMap<string, number>();
+	const excludedAdditions = new SvelteMap<string, Set<string>>();
+	const noExclusions = new Set<string>();
 	let loadFailed = $state(false);
 	let activeDecision = $state<{ id: string; decision: AiDecision['decision'] }>();
 	const busy = $derived(activeDecision !== undefined);
@@ -37,7 +40,7 @@
 				group = { name: item.groupName, before, after: [...before] };
 				groups.set(item.groupName, group);
 			}
-			group.after.push({ id: `${proposal.id}:addition:${index}`, name: item.name, done: false });
+			group.after.push({ id: legacyProposalAdditionId(proposal.id, index), name: item.name, done: false });
 		}
 		return { changes: additions, groups: [...groups.keys()].sort().map((name) => groups.get(name)!) };
 	}
@@ -45,12 +48,33 @@
 	function showProposals(latest: AiProposal[]) {
 		if (reassignment && !latest.some(({ id, version }) => id === reassignment?.id &&
 			version === proposals.find((current) => current.id === id)?.version)) reassignment = undefined;
+		for (const id of excludedAdditions.keys()) {
+			const version = proposals.find((proposal) => proposal.id === id)?.version;
+			if (!latest.some((proposal) => proposal.id === id && proposal.version === version)) {
+				excludedAdditions.delete(id);
+			}
+		}
 		for (const [id, blocked] of blockedVersions) {
 			if (!latest.some((proposal) => proposal.id === id && proposal.version === blocked)) {
 				blockedVersions.delete(id);
 			}
 		}
 		proposals = latest;
+	}
+
+	function toggleAddition(proposalId: string, additionId: string) {
+		if (busy) return;
+		const excluded = new SvelteSet(excludedAdditions.get(proposalId));
+		if (!excluded.delete(additionId)) excluded.add(additionId);
+		excludedAdditions.set(proposalId, excluded);
+	}
+
+	function relevantGroupReplacements(proposal: AiProposal, excluded: Set<string>) {
+		if (reassignment?.id !== proposal.id) return [];
+		const groups = new Set(proposal.items.flatMap(({ groupName }, index) =>
+			excluded.has(legacyProposalAdditionId(proposal.id, index)) ? [] : [groupName]
+		));
+		return reassignment.groups.filter(({ from }) => groups.has(from));
 	}
 
 	async function refresh(background = false) {
@@ -78,10 +102,14 @@
 		activeDecision = { id: proposal.id, decision };
 		message = '';
 		try {
+			const excluded = excludedAdditions.get(proposal.id) ?? noExclusions;
 			const groupOverrides = decision === 'accepted' && reassignment?.id === proposal.id
-				? reassignment.groups.flatMap(({ from, to }) => to === undefined ? [] : [{ from, to }])
+				? relevantGroupReplacements(proposal, excluded).flatMap(({ from, to }) => to === undefined ? [] : [{ from, to }])
 				: undefined;
-			await decideAiProposal(listId, proposal.id, { version: proposal.version, decision, groupOverrides });
+			await decideAiProposal(listId, proposal.id, {
+				version: proposal.version, decision, groupOverrides,
+				...(decision === 'accepted' && excluded.size ? { excludedAdditionIds: [...excluded] } : {})
+			});
 			showProposals(proposals.filter(({ id }) => id !== proposal.id));
 			if (reassignment?.id === proposal.id) reassignment = undefined;
 		} catch (cause) {
@@ -148,6 +176,9 @@
 		{#each proposals as proposal (proposal.id)}
 			{@const replacements = reassignment?.id === proposal.id ? reassignment : undefined}
 			{@const diff = displayDiff(proposal)}
+			{@const excluded = excludedAdditions.get(proposal.id) ?? noExclusions}
+			{@const replacementGroups = relevantGroupReplacements(proposal, excluded)}
+			{@const changeCount = diff.changes.length - excluded.size}
 			<article class="ai-proposals-card" aria-busy={activeDecision?.id === proposal.id}>
 				<div class="ai-proposals-title">
 					<div>
@@ -156,12 +187,12 @@
 					</div>
 					<p class="small muted" aria-live="polite">{proposal.version > 1 ? `Updated · v${proposal.version}` : ''}</p>
 				</div>
-				<AiProposalDiff {diff} />
+				<AiProposalDiff {diff} {excluded} disabled={busy} onToggleAddition={(id) => toggleAddition(proposal.id, id)} />
 
-				{#if replacements}
+				{#if replacements && replacementGroups.length}
 					<div class="ai-proposals-groups">
 						<p class="small" role="alert">Some groups have changed. Choose where to add the affected items.</p>
-						{#each replacements.groups as group (group.from)}
+						{#each replacementGroups as group (group.from)}
 							<label class="small">
 								<span>{group.from}</span>
 								<select bind:value={group.to}>
@@ -180,7 +211,7 @@
 					<p class="tiny muted">Expires {proposal.expiresAt.toLocaleDateString()}</p>
 					<div>
 						<button class="btn-primary ai-proposals-secondary" disabled={busy} onclick={() => decide(proposal, 'rejected')}>{activeDecision?.id === proposal.id && activeDecision.decision === 'rejected' ? 'Rejecting…' : 'Reject'}</button>
-						<button class="btn-primary" disabled={busy || blockedVersions.get(proposal.id) === proposal.version || replacements?.groups.some(({ to }) => to === undefined)} onclick={() => decide(proposal, 'accepted')}>{activeDecision?.id === proposal.id && activeDecision.decision === 'accepted' ? 'Applying…' : `Apply ${diff.changes.length} ${diff.changes.length === 1 ? 'change' : 'changes'}`}</button>
+						<button class="btn-primary" disabled={busy || !changeCount || blockedVersions.get(proposal.id) === proposal.version || replacementGroups.some(({ to }) => to === undefined)} onclick={() => decide(proposal, 'accepted')}>{activeDecision?.id === proposal.id && activeDecision.decision === 'accepted' ? 'Applying…' : `Apply ${changeCount} ${changeCount === 1 ? 'change' : 'changes'}`}</button>
 					</div>
 				</footer>
 

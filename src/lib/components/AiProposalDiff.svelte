@@ -1,7 +1,12 @@
 <script lang="ts">
 	import type { ProposalDiff } from '$lib/validations';
 
-	let { diff }: { diff: ProposalDiff } = $props();
+	let { diff, excluded, disabled, onToggleAddition }: {
+		diff: ProposalDiff;
+		excluded: ReadonlySet<string>;
+		disabled: boolean;
+		onToggleAddition: (id: string) => void;
+	} = $props();
 	let showResult = $state(false);
 	const before = $derived(new Map(diff.groups.flatMap((group) =>
 		group.before.map((item, index) => [item.id, { group: group.name, index }] as const)
@@ -14,11 +19,13 @@
 	}
 
 	function rows(group: ProposalDiff['groups'][number]) {
-		const result = group.after.map((item, index) => {
+		const after = showResult ? group.after.filter(({ id }) => !excluded.has(id)) : group.after;
+		let destination = 0;
+		const result = after.map((item) => {
 			const source = before.get(item.id);
 			const kind = !source ? 'add' : movedIds.has(item.id) ? 'move' : 'same';
-			const destination = index + 1;
-			const detail = kind === 'add' ? 'Add' : kind === 'move' && source
+			if (!excluded.has(item.id)) destination++;
+			const detail = kind === 'move' && source
 				? source.group === group.name
 					? `${source.index + 1} → ${destination}`
 					: `${groupLabel(source.group)} ${source.index + 1} → ${destination}`
@@ -61,15 +68,25 @@
 			<ul>
 				{#each display.rows as row (row.id)}
 					<li class:add={!showResult && row.kind === 'add'} class:remove={!showResult && row.kind === 'remove'}
+						class:excluded={!showResult && excluded.has(row.id)}
 						class:move={!showResult && row.kind === 'move'}>
-						<span class="mono marker" aria-hidden="true">{showResult ? row.destination : row.marker}</span>
-						<span class:checked={row.done}>{#if row.kind === 'remove'}<s>{row.name}</s>{:else}{row.name}{/if}</span>
-						{#if !showResult && row.detail}
-							<small>{#if row.kind === 'move'}<span class="sr-only">Move </span>{/if}{row.detail}</small>
+						{#if !showResult && row.kind === 'add'}
+							<button type="button" class="addition-toggle" aria-pressed={!excluded.has(row.id)} {disabled}
+								onclick={() => onToggleAddition(row.id)}>
+								<span class="mono marker" aria-hidden="true">+</span>
+								<span class="sr-only">Add </span>
+								<span class:checked={excluded.has(row.id)}>{row.name}</span>
+							</button>
+						{:else}
+							<span class="mono marker" aria-hidden="true">{showResult ? row.destination : row.marker}</span>
+							<span class:checked={row.done}>{#if row.kind === 'remove'}<s>{row.name}</s>{:else}{row.name}{/if}</span>
+							{#if !showResult && row.detail}
+								<small>{#if row.kind === 'move'}<span class="sr-only">Move </span>{/if}{row.detail}</small>
+							{/if}
 						{/if}
 					</li>
 				{/each}
-				{#if showResult && group.after.length === 0}<li class="small muted">No items after applying</li>{/if}
+				{#if showResult && display.rows.length === 0}<li class="small muted">No items after applying</li>{/if}
 			</ul>
 			{#if display.hiddenCount}<p class="tiny muted unchanged">{display.hiddenCount} unchanged {display.hiddenCount === 1 ? 'item' : 'items'}</p>{/if}
 		</div>
@@ -80,10 +97,10 @@
 	.proposal-diff { display: grid; gap: var(--space-4); }
 	.proposal-views { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 	.diff-view { min-height: 36px; border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); }
-	button[aria-pressed='true'] { background: var(--bg-2); border-color: var(--fg-2); }
+	.diff-view[aria-pressed='true'] { background: var(--bg-2); border-color: var(--fg-2); }
 	h3 { margin-bottom: var(--space-2); }
 	ul { list-style: none; padding: 0; display: grid; gap: 2px; }
-	li {
+	li, .addition-toggle {
 		display: grid; grid-template-columns: minmax(1.25rem, max-content) minmax(0, 1fr) max-content; align-items: baseline;
 		gap: var(--space-2); padding: var(--space-2); min-height: 33px; border-radius: var(--radius-sm);
 	}
@@ -95,6 +112,14 @@
 	.remove { --change: light-dark(#9a2c3c, #ffa0aa); }
 	.move { --change: light-dark(#344f94, #abc0ff); }
 	.add, .remove, .move { background: color-mix(in srgb, var(--change) 11%, transparent); }
+	.add { display: block; padding: 0; }
+	.addition-toggle {
+		width: 100%; min-height: 44px; border: 0; background: transparent; color: inherit;
+		font: inherit; text-align: start; cursor: pointer;
+	}
+	.addition-toggle:disabled { cursor: default; }
+	.addition-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+	.add.excluded { --change: var(--fg-2); color: var(--fg-2); background: transparent; }
 	.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 	@media (max-width: 400px) {
 		li small { max-width: 8ch; overflow-wrap: anywhere; }
