@@ -4,23 +4,29 @@ import { syncManager } from './sync.svelte';
 import { world } from '$lib/test/fixtures';
 import { listSchema } from '$lib/validations';
 
-vi.mock('./sync.svelte', () => ({ syncManager: { pullDelta: vi.fn(async () => {}) } }));
+vi.mock('./sync.svelte', () => ({ syncManager: { pullDelta: vi.fn(async () => {}), applyProposalItems: vi.fn(async () => {}) } }));
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
-it('parses pending proposals and pulls sync only when the server confirms acceptance', async () => {
+it('applies committed proposal items locally instead of requesting a second network round-trip', async () => {
 	const list = world.generate(listSchema);
 	const proposal = {
 		id: 'proposal', listId: list.id, version: 1, status: 'pending',
 		expiresAt: new Date(), items: [{ name: 'Milk', groupName: '' }]
 	};
+	const appliedItem = {
+		id: 'item', listId: list.id, name: 'Milk', groupName: '', rank: 1,
+		done: false, deletedAt: null, updatedAt: new Date()
+	};
 	const fetch = vi.fn()
 		.mockResolvedValueOnce(Response.json({ proposals: [proposal] }))
-		.mockResolvedValueOnce(Response.json({ ...proposal, version: 2, status: 'accepted' }));
+		.mockResolvedValueOnce(Response.json({ ...proposal, version: 2, status: 'accepted', appliedItems: [appliedItem] }));
 	vi.stubGlobal('fetch', fetch);
 	await expect(getAiProposals(list.id)).resolves.toEqual([proposal]);
 	await expect(decideAiProposal(list.id, proposal.id, { version: 1, decision: 'accepted' }))
 		.resolves.toMatchObject({ status: 'accepted' });
-	expect(syncManager.pullDelta).toHaveBeenCalledOnce();
+	expect(syncManager.applyProposalItems).toHaveBeenCalledWith([appliedItem]);
+	expect(syncManager.pullDelta).not.toHaveBeenCalled();
+	expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 it('returns replacement options without syncing when a group changed', async () => {
@@ -30,4 +36,22 @@ it('returns replacement options without syncing when a group changed', async () 
 	await expect(decideAiProposal('list', 'proposal', { version: 1, decision: 'accepted' }))
 		.rejects.toBeInstanceOf(AiProposalGroupConflict);
 	expect(syncManager.pullDelta).not.toHaveBeenCalled();
+});
+
+it('confirms an accepted retry while the fallback sync is still in flight', async () => {
+	const proposal = {
+		id: 'proposal', listId: 'list', version: 2, status: 'accepted',
+		expiresAt: new Date(), items: [{ name: 'Milk', groupName: '' }]
+	};
+	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(proposal)));
+	let finishSync!: () => void;
+	const pendingSync = new Promise<void>((resolve) => { finishSync = resolve; });
+	vi.mocked(syncManager.pullDelta).mockReturnValueOnce(pendingSync);
+	try {
+		await expect(decideAiProposal('list', 'proposal', { version: 1, decision: 'accepted' }))
+			.resolves.toMatchObject({ status: 'accepted' });
+		expect(syncManager.pullDelta).toHaveBeenCalledOnce();
+	} finally {
+		finishSync();
+	}
 });

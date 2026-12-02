@@ -128,7 +128,14 @@ describe('AI proposal lifecycle', () => {
 			listId: list.id, proposalId: draft.id, version: 1, changes: [...changes]
 		}))).resolves.toMatchObject({ id: draft.id, version: 2 });
 		await expect(decide(draft.id)).resolves.toBeNull();
-		await expect(decide(draft.id, 2)).resolves.toMatchObject({ status: 'accepted' });
+		await expect(decide(draft.id, 2)).resolves.toMatchObject({
+			status: 'accepted',
+			appliedItems: expect.arrayContaining([
+				expect.objectContaining({ id: 'remove-me', deletedAt: expect.any(Date) }),
+				expect.objectContaining({ id: 'move-me', rank: 1024 }),
+				expect.objectContaining({ name: 'New addition' })
+			])
+		});
 		const result = await h.db.select().from(items).where(eq(items.groupName, 'Diff group')).orderBy(items.rank);
 		expect(result.filter(({ deletedAt }) => !deletedAt).map(({ name }) => name)).toEqual([seeded.name, 'New addition', 'Updated item']);
 		expect(result.find(({ id }) => id === 'remove-me')?.deletedAt).toBeInstanceOf(Date);

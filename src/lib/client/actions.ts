@@ -3,7 +3,7 @@ import { db, type LocalList, type LocalItem } from '$lib/client/db';
 import { slugify, isReservedSlug, nanoid } from '$lib/utils';
 import { syncManager } from './sync.svelte';
 import { now as hlcNow } from './hlc';
-import { aiListStateSchema, aiProposalSchema, listDescriptionSchema, type AiDecision } from '$lib/validations';
+import { aiListStateSchema, aiDecisionResultSchema, listDescriptionSchema, type AiDecision } from '$lib/validations';
 import { z } from 'zod';
 
 export async function createList(name: string, userId: string) {
@@ -236,6 +236,7 @@ export async function getAiProposals(listId: string) {
 }
 
 export async function decideAiProposal(listId: string, proposalId: string, decision: AiDecision) {
+	const database = db;
 	const response = await accountFetch(`/api/lists/${encodeURIComponent(listId)}/ai/proposals/${encodeURIComponent(proposalId)}`, {
 		method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(decision)
 	});
@@ -247,9 +248,22 @@ export async function decideAiProposal(listId: string, proposalId: string, decis
 		throw new AiProposalConflict();
 	}
 	if (!response.ok) throw new Error('Could not review the AI proposal. Try again.');
-	const result = aiProposalSchema.safeParse(await response.json());
+	const result = aiDecisionResultSchema.safeParse(await response.json());
 	if (!result.success || result.data.id !== proposalId || result.data.listId !== listId ||
 		result.data.status !== decision.decision) throw new Error('Could not confirm the AI proposal decision. Refresh before retrying.');
-	if (result.data.status === 'accepted') await syncManager.pullDelta();
+	if (result.data.status === 'accepted' && database === db) {
+		const { appliedItems } = result.data;
+		if (appliedItems?.length) {
+			try {
+				await syncManager.applyProposalItems(appliedItems);
+			} catch {
+				// The decision is already committed. Let normal sync retry the local update.
+				void syncManager.pullDelta();
+			}
+		} else {
+			// A repeated decision can succeed without returning the original writes.
+			void syncManager.pullDelta();
+		}
+	}
 	return result.data;
 }

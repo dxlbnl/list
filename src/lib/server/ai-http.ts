@@ -1,6 +1,5 @@
 import { error, json } from '@sveltejs/kit';
 import type { z } from 'zod';
-import { logger } from '$lib/logger';
 
 export async function readBody<T extends z.ZodType>(request: Request, schema: T): Promise<z.output<T>> {
  if (!request.headers.get('content-type')?.startsWith('application/json')) error(415, 'Use application/json');
@@ -27,8 +26,7 @@ export async function readBody<T extends z.ZodType>(request: Request, schema: T)
 export function sameOrigin(request: Request, url: URL) {
  if (request.headers.get('origin') !== url.origin) error(403, 'Same-origin request required');
 }
-export async function aiJson(value: unknown, status = 200) {
- await logger.flush();
+export function aiJson(value: unknown, status = 200) {
  return json(value, { status, headers: { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
 }
 

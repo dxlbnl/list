@@ -7,10 +7,9 @@ import { error } from '@sveltejs/kit';
 import { nanoid } from '$lib/utils';
 import {
 	aiProposalSchema, syncOperationSchema, type AiDecision, type AiProposal,
-	type McpListCursor, type McpProposalInput, type McpDiffInput, type McpUpdateProposal
+	type McpListCursor, type McpProposalInput, type McpDiffInput, type McpUpdateProposal, type LocalItem
 } from '$lib/validations';
-import { processSyncBatch } from './sync';
-import { applyProposalDiff, buildProposalDiff } from './proposal-diff';
+import { applyProposalDiff, buildProposalDiff, writeProposalItems } from './proposal-diff';
 
 const MAX_PENDING_PROPOSALS = 100;
 const PAGE_SIZE = 100;
@@ -167,8 +166,9 @@ export async function decideProposal(
 	if (row.status !== 'pending' || (decision === 'accepted' && row.version !== version)) return null;
 
 	let proposed = row.items;
+	let appliedItems: LocalItem[] | undefined;
 	if (decision === 'accepted' && row.diff) {
-		await applyProposalDiff(db, listId, userId!, row.diff);
+		appliedItems = await applyProposalDiff(db, listId, userId!, row.diff);
 	} else if (decision === 'accepted') {
 		const replacements = new Map(groupOverrides?.map(({ from, to }) => [from, to]));
 		if (groupOverrides?.length) {
@@ -198,14 +198,11 @@ export async function decideProposal(
 				done: false, deletedAt: null, updatedAt: now
 			}
 		}));
-		const result = await processSyncBatch(db, userId!, operations);
-		if (result.results.some((operation) => operation.status !== 'success')) {
-			throw new Error('AI acceptance sync failed');
-		}
+		appliedItems = await writeProposalItems(db, listId, userId!, operations);
 	}
 	const [updated] = await db.update(aiProposals).set({ items: proposed, status: decision, version: row.version + 1 })
 		.where(eq(aiProposals.id, id)).returning();
-	return aiProposalSchema.parse(updated);
+	return { ...aiProposalSchema.parse(updated), appliedItems };
 }
 
 export async function pendingProposals(db: AiDb, listId: string, userId?: string) {
