@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { AiProposalConflict, AiProposalGroupConflict, AiProposalListConflict, decideAiProposal, getAiProposals } from '$lib/client/actions';
 	import AiProposalDiff from './AiProposalDiff.svelte';
 	import type { AiDecision, AiProposal, LocalItem, ProposalDiff } from '$lib/validations';
@@ -64,7 +64,7 @@
 
 	function toggleAddition(proposalId: string, additionId: string) {
 		if (busy) return;
-		const excluded = new Set(excludedAdditions.get(proposalId));
+		const excluded = new SvelteSet(excludedAdditions.get(proposalId));
 		if (!excluded.delete(additionId)) excluded.add(additionId);
 		excludedAdditions.set(proposalId, excluded);
 	}
