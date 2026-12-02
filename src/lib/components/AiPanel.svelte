@@ -12,7 +12,7 @@
 	let proposals = $state<AiProposal[]>([]);
 	let message = $state('');
 	const blockedVersions = new SvelteMap<string, number>();
-	const excludedAdditions = new SvelteMap<string, Set<string>>();
+	const excludedChanges = new SvelteMap<string, Set<string>>();
 	const noExclusions = new Set<string>();
 	let loadFailed = $state(false);
 	let activeDecision = $state<{ id: string; decision: AiDecision['decision'] }>();
@@ -48,10 +48,10 @@
 	function showProposals(latest: AiProposal[]) {
 		if (reassignment && !latest.some(({ id, version }) => id === reassignment?.id &&
 			version === proposals.find((current) => current.id === id)?.version)) reassignment = undefined;
-		for (const id of excludedAdditions.keys()) {
+		for (const id of excludedChanges.keys()) {
 			const version = proposals.find((proposal) => proposal.id === id)?.version;
 			if (!latest.some((proposal) => proposal.id === id && proposal.version === version)) {
-				excludedAdditions.delete(id);
+				excludedChanges.delete(id);
 			}
 		}
 		for (const [id, blocked] of blockedVersions) {
@@ -62,11 +62,11 @@
 		proposals = latest;
 	}
 
-	function toggleAddition(proposalId: string, additionId: string) {
+	function toggleChange(proposalId: string, itemId: string) {
 		if (busy) return;
-		const excluded = new SvelteSet(excludedAdditions.get(proposalId));
-		if (!excluded.delete(additionId)) excluded.add(additionId);
-		excludedAdditions.set(proposalId, excluded);
+		const excluded = new SvelteSet(excludedChanges.get(proposalId));
+		if (!excluded.delete(itemId)) excluded.add(itemId);
+		excludedChanges.set(proposalId, excluded);
 	}
 
 	function relevantGroupReplacements(proposal: AiProposal, excluded: Set<string>) {
@@ -102,13 +102,17 @@
 		activeDecision = { id: proposal.id, decision };
 		message = '';
 		try {
-			const excluded = excludedAdditions.get(proposal.id) ?? noExclusions;
+			const excluded = decision === 'accepted' ? excludedChanges.get(proposal.id) ?? noExclusions : noExclusions;
+			const removals = new Set(proposal.diff?.changes.flatMap((change) => change.type === 'remove' ? [change.itemId] : []));
+			const excludedAdditionIds = [...excluded].filter((id) => !removals.has(id));
+			const excludedRemovalIds = [...excluded].filter((id) => removals.has(id));
 			const groupOverrides = decision === 'accepted' && reassignment?.id === proposal.id
 				? relevantGroupReplacements(proposal, excluded).flatMap(({ from, to }) => to === undefined ? [] : [{ from, to }])
 				: undefined;
 			await decideAiProposal(listId, proposal.id, {
 				version: proposal.version, decision, groupOverrides,
-				...(decision === 'accepted' && excluded.size ? { excludedAdditionIds: [...excluded] } : {})
+				...(excludedAdditionIds.length ? { excludedAdditionIds } : {}),
+				...(excludedRemovalIds.length ? { excludedRemovalIds } : {})
 			});
 			showProposals(proposals.filter(({ id }) => id !== proposal.id));
 			if (reassignment?.id === proposal.id) reassignment = undefined;
@@ -176,7 +180,7 @@
 		{#each proposals as proposal (proposal.id)}
 			{@const replacements = reassignment?.id === proposal.id ? reassignment : undefined}
 			{@const diff = displayDiff(proposal)}
-			{@const excluded = excludedAdditions.get(proposal.id) ?? noExclusions}
+			{@const excluded = excludedChanges.get(proposal.id) ?? noExclusions}
 			{@const replacementGroups = relevantGroupReplacements(proposal, excluded)}
 			{@const changeCount = diff.changes.length - excluded.size}
 			<article class="ai-proposals-card" aria-busy={activeDecision?.id === proposal.id}>
@@ -187,7 +191,7 @@
 					</div>
 					<p class="small muted" aria-live="polite">{proposal.version > 1 ? `Updated · v${proposal.version}` : ''}</p>
 				</div>
-				<AiProposalDiff {diff} {excluded} disabled={busy} onToggleAddition={(id) => toggleAddition(proposal.id, id)} />
+				<AiProposalDiff {diff} {excluded} disabled={busy} onToggleChange={(id) => toggleChange(proposal.id, id)} />
 
 				{#if replacements && replacementGroups.length}
 					<div class="ai-proposals-groups">

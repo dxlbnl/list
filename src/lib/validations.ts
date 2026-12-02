@@ -158,6 +158,7 @@ export const aiDecisionSchema = z.object({
  version: z.number().int().positive(),
  decision: z.enum(['accepted', 'rejected']),
  excludedAdditionIds: z.array(z.string().min(1).max(160)).max(50).optional(),
+ excludedRemovalIds: z.array(z.string().min(1).max(128)).max(50).optional(),
  groupOverrides: z.array(z.object({
   from: z.string().min(1).max(100), to: z.string().max(100)
  }).strict()).max(50).optional()

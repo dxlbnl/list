@@ -122,6 +122,25 @@ it('shows a diff and previews the final order without applying it', async () => 
 	await page.getByRole('button', { name: 'After applying' }).click();
 	await expect.element(page.getByText('Shallots', { exact: true })).not.toBeInTheDocument();
 	expect(decideAiProposal).not.toHaveBeenCalled();
+
+	await page.getByRole('button', { name: 'Changes', exact: true }).click();
+	const removal = page.getByRole('button', { name: 'Remove Shallots' });
+	await expect.element(removal.getByText('−', { exact: true })).toBeVisible();
+	expect(removal.element().closest('li')?.querySelector('small')).toBeNull();
+	await expect.element(removal.getByText('Shallots')).toHaveStyle({ textDecorationLine: 'line-through' });
+	await removal.click();
+	await expect.element(removal).toHaveAttribute('aria-pressed', 'false');
+	await expect.element(removal.getByText('Shallots')).toHaveStyle({ textDecorationLine: 'none' });
+	await removal.click();
+	await expect.element(removal).toHaveAttribute('aria-pressed', 'true');
+	await removal.click();
+	await page.getByRole('button', { name: 'After applying' }).click();
+	await expect.element(page.getByText('Shallots', { exact: true })).toBeVisible();
+	vi.mocked(decideAiProposal).mockResolvedValue({ ...proposal, status: 'accepted', version: 3 });
+	await page.getByRole('button', { name: 'Apply 2 changes' }).click();
+	expect(decideAiProposal).toHaveBeenCalledWith(list.id, proposal.id, expect.objectContaining({
+		version: 2, decision: 'accepted', excludedRemovalIds: ['shallots']
+	}));
 });
 
 it('toggles additions, previews the selection and only applies selected items', async () => {
