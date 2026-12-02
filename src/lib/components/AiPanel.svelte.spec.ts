@@ -131,7 +131,10 @@ it('refreshes the same card automatically and lets the member reject the revisio
 	vi.mocked(decideAiProposal).mockResolvedValue({ ...proposal, status: 'rejected', version: 3 });
 	render(AiPanel, { listId: list.id, listName: 'Groceries' });
 	await expect.element(page.getByText('Melk', { exact: true })).toBeVisible();
-	await expect.element(page.getByText('Add', { exact: true }).first()).toBeVisible();
+	const addition = page.getByRole('listitem').filter({ hasText: 'Melk' });
+	await expect.element(addition.getByText('+', { exact: true })).toBeVisible();
+	expect(addition.element().querySelector('small')).toBeNull();
+	expect(addition.element().querySelector('.sr-only')?.textContent?.trim()).toBe('Add');
 	window.dispatchEvent(new Event('online'));
 	await expect.element(page.getByText('Oat milk', { exact: true })).toBeVisible();
 	await expect.element(page.getByText('Updated · v2')).toBeVisible();

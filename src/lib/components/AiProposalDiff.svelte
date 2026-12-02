@@ -18,7 +18,7 @@
 			const source = before.get(item.id);
 			const kind = !source ? 'add' : movedIds.has(item.id) ? 'move' : 'same';
 			const destination = index + 1;
-			const detail = kind === 'add' ? 'Add' : kind === 'move' && source
+			const detail = kind === 'move' && source
 				? source.group === group.name
 					? `${source.index + 1} → ${destination}`
 					: `${groupLabel(source.group)} ${source.index + 1} → ${destination}`
@@ -63,6 +63,7 @@
 					<li class:add={!showResult && row.kind === 'add'} class:remove={!showResult && row.kind === 'remove'}
 						class:move={!showResult && row.kind === 'move'}>
 						<span class="mono marker" aria-hidden="true">{showResult ? row.destination : row.marker}</span>
+						{#if !showResult && row.kind === 'add'}<span class="sr-only">Add </span>{/if}
 						<span class:checked={row.done}>{#if row.kind === 'remove'}<s>{row.name}</s>{:else}{row.name}{/if}</span>
 						{#if !showResult && row.detail}
 							<small>{#if row.kind === 'move'}<span class="sr-only">Move </span>{/if}{row.detail}</small>
