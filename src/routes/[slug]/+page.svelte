@@ -8,6 +8,7 @@
 		renameGroup,
 		deleteGroup,
 		shareList,
+		updateListDescription,
 	} from "$lib/client/actions";
 	import { db as dexieDb } from "$lib/client/db";
 	import { rankBetween } from "$lib/utils";
@@ -194,6 +195,32 @@
 
 	let isDeleteDialogOpen = $state(false);
 
+	let settingsOpen = $state(false);
+	let listDescription = $state("");
+	let settingsError = $state("");
+	let savingSettings = $state(false);
+	const isListOwner = $derived(($list ?? data.initialList).createdBy === data.user?.id);
+
+	function openListSettings() {
+		listDescription = ($list ?? data.initialList).description ?? "";
+		settingsError = "";
+		settingsOpen = true;
+	}
+
+	async function saveListSettings(event: SubmitEvent) {
+		event.preventDefault();
+		if (!data.listId || !isListOwner || savingSettings) return;
+		savingSettings = true;
+		try {
+			await updateListDescription(data.listId, listDescription);
+			settingsOpen = false;
+		} catch {
+			settingsError = "Could not save the list description.";
+		} finally {
+			savingSettings = false;
+		}
+	}
+
 	// Share state
 	let isShareDialogOpen = $state(false);
 	let shareUrl = $state("");
@@ -276,6 +303,11 @@
 </script>
 
 {#snippet contextualMenuItems()}
+	{#if isListOwner}
+		<DropdownMenu.Item class="menu-item" onSelect={openListSettings}>
+			<span>List settings</span>
+		</DropdownMenu.Item>
+	{/if}
 	<DropdownMenu.Item
 		class="menu-item"
 		onSelect={() => (isShareDialogOpen = true)}
@@ -386,6 +418,16 @@
 			{/if}
 		</section>
 
+		<Dialog bind:open={settingsOpen} title="List settings" description="Add context that AI can use when proposing changes to this list.">
+			<form class="list-description-settings" onsubmit={saveListSettings}>
+				<label for="list-description">Description</label>
+				<textarea id="list-description" bind:value={listDescription} maxlength={2000} rows={5}
+					placeholder="For example: Order groceries by aisle: produce, meat, bread, pantry, eggs, frozen."></textarea>
+				{#if settingsError}<p role="alert">{settingsError}</p>{/if}
+				<button class="btn-primary" type="submit" disabled={savingSettings}>Save description</button>
+			</form>
+		</Dialog>
+
 		<Dialog
 			bind:open={isShareDialogOpen}
 			title="Share List"
@@ -446,6 +488,13 @@
 {/if}
 
 <style>
+	.list-description-settings { display: grid; gap: var(--space-3); }
+	.list-description-settings textarea {
+		width: 100%; resize: vertical; font: inherit; color: var(--fg-1); background: var(--bg-0);
+		border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-3);
+	}
+	.list-description-settings button { justify-self: end; }
+
 	:global {
 		.list-deleted-state {
 			position: fixed;

@@ -101,3 +101,41 @@ it('defers polling while hidden or busy and preserves proposal feedback on resum
 		clearPolling.mockRestore();
 	}
 });
+
+it('shows a diff and previews the final order without applying it', async () => {
+	const original = [{ id: 'bread', name: 'Bread', done: false, updatedSeq: 1 },
+		{ id: 'shallots', name: 'Shallots', done: false, updatedSeq: 2 },
+		{ id: 'potatoes', name: 'Potatoes', done: false, updatedSeq: 3 }];
+	vi.mocked(getAiProposals).mockResolvedValue([{
+		...proposal, version: 2, items: [],
+		diff: {
+			changes: [{ type: 'remove', itemId: 'shallots' }, { type: 'move', itemId: 'potatoes', afterItemId: null },
+				{ type: 'add', name: 'Pears', groupName: '' }],
+			groups: [{ name: '', before: original, after: [original[2], original[0], { id: 'pears', name: 'Pears', done: false }] }]
+		}
+	}]);
+	await page.viewport(390, 844);
+	render(AiPanel, { listId: list.id });
+	await expect.element(page.getByText('Shallots', { exact: true })).toBeVisible();
+	await expect.element(page.getByText('3 → 1', { exact: false })).toBeVisible();
+	await page.getByRole('button', { name: 'After applying' }).click();
+	await expect.element(page.getByText('Shallots', { exact: true })).not.toBeInTheDocument();
+	expect(decideAiProposal).not.toHaveBeenCalled();
+});
+
+it('requires a new review after the agent revises a pending proposal during polling', async () => {
+	vi.mocked(getAiProposals).mockResolvedValueOnce([proposal]).mockResolvedValue([
+		{ ...proposal, version: 2, items: [{ name: 'Oat milk', groupName: '' }] }
+	]);
+	vi.mocked(decideAiProposal).mockResolvedValue({ ...proposal, status: 'accepted', version: 3 });
+	render(AiPanel, { listId: list.id });
+	await expect.element(page.getByText('Melk', { exact: true })).toBeVisible();
+	window.dispatchEvent(new Event('online'));
+	const review = page.getByRole('button', { name: 'Review new version' });
+	await expect.element(review).toBeVisible();
+	await expect.element(page.getByRole('button', { name: 'Accept' })).toBeDisabled();
+	await review.click();
+	await expect.element(page.getByText('Oat milk', { exact: true })).toBeVisible();
+	await page.getByRole('button', { name: 'Accept' }).click();
+	expect(decideAiProposal).toHaveBeenLastCalledWith(list.id, proposal.id, expect.objectContaining({ version: 2 }));
+});

@@ -16,10 +16,13 @@ export const itemSchema = z.object({
 	isLocalOnly: z.boolean().optional(),
 });
 
+export const listDescriptionSchema = z.string().trim().max(2000);
+
 export const listSchema = z.object({
 	id: z.string(),
 	slug: z.string(),
 	name: z.string(),
+	description: listDescriptionSchema.optional(),
 	createdBy: z.string(),
 	createdAt: z.coerce.date(),
 	isLocalOnly: z.boolean().optional(),
@@ -58,6 +61,7 @@ export const listDatabaseSchema = listSchema.transform((val) => ({
 	id: val.id,
 	slug: val.slug,
 	name: val.name,
+	description: val.description,
 	created_by: val.createdBy,
 	created_at: val.createdAt ? new Date(val.createdAt).toISOString() : new Date().toISOString()
 }));
@@ -87,6 +91,7 @@ const listSyncDataSchema = listSchema.partial().extend({ id: z.string() }).trans
 	id: val.id,
 	slug: val.slug,
 	name: val.name,
+	description: val.description,
 	created_by: val.createdBy,
 	created_at: val.createdAt?.toISOString(),
 }));
@@ -131,10 +136,11 @@ export const shareListRequestSchema = z.object({
 export const cloneSessionRequestSchema = z.object({});
 
 // Agent input never controls list scope, entity IDs, status or expiry.
-export const aiItemsSchema = z.array(z.object({
+const aiItemSchema = z.object({
  name: z.string().trim().min(1).max(200),
  groupName: z.string().max(100).default('')
-}).strict()).min(1).max(50);
+}).strict();
+export const aiItemsSchema = z.array(aiItemSchema).min(1).max(50);
 export const mcpProposalInputSchema = z.object({
  listId: z.string().min(1).max(128),
  items: aiItemsSchema,
@@ -156,8 +162,43 @@ export const aiDecisionSchema = z.object({
  }).strict()).max(50).optional()
 }).strict();
 export type AiDecision = z.output<typeof aiDecisionSchema>;
+const changeId = z.string().min(1).max(128);
+const targetGroup = z.string().max(100);
+export const proposalChangesSchema = z.array(z.discriminatedUnion('type', [
+	z.object({ type: z.literal('add'), name: z.string().trim().min(1).max(200), groupName: targetGroup.default(''), afterItemId: changeId.nullable().optional() }).strict(),
+	z.object({ type: z.literal('remove'), itemId: changeId }).strict(),
+	z.object({ type: z.literal('move'), itemId: changeId, groupName: targetGroup.optional(), afterItemId: changeId.nullable() }).strict()
+])).min(1).max(50);
+export type ProposalChange = z.output<typeof proposalChangesSchema>[number];
+
+const proposalTitle = z.string().trim().min(1).max(100).optional();
+
+export const mcpDiffInputSchema = z.object({
+	listId: changeId, requestId: changeId.optional(), title: proposalTitle, changes: proposalChangesSchema
+}).strict();
+export const mcpUpdateProposalSchema = z.object({
+	listId: changeId, proposalId: changeId, version: z.number().int().positive(), title: proposalTitle, changes: proposalChangesSchema
+}).strict();
+export type McpDiffInput = z.output<typeof mcpDiffInputSchema>;
+export type McpUpdateProposal = z.output<typeof mcpUpdateProposalSchema>;
+
+const diffItemSchema = z.object({
+	id: z.string(), name: z.string(), done: z.boolean()
+});
+export const proposalDiffSchema = z.object({
+	title: proposalTitle,
+	changes: proposalChangesSchema,
+	groups: z.array(z.object({
+		name: z.string(),
+		before: z.array(diffItemSchema.extend({ updatedSeq: z.number() })),
+		after: z.array(diffItemSchema)
+	}))
+});
+export type ProposalDiff = z.output<typeof proposalDiffSchema>;
+
 export const aiProposalSchema = z.object({
- id: z.string(), listId: z.string(), items: aiItemsSchema,
+ id: z.string(), listId: z.string(), items: z.array(aiItemSchema).max(50),
+ diff: proposalDiffSchema.nullable().optional(),
  version: z.number().int().positive(),
  status: z.enum(['pending', 'accepted', 'rejected', 'expired']),
  expiresAt: z.coerce.date()
@@ -175,9 +216,9 @@ export const mcpListsOutputSchema = z.object({
 });
 
 export const mcpContextOutputSchema = z.object({
-	list: mcpListSummarySchema,
+	list: mcpListSummarySchema.extend({ description: z.string() }),
 	groups: z.array(z.string()),
-	items: z.array(z.object({ name: z.string(), groupName: z.string(), done: z.boolean() })),
+	items: z.array(z.object({ id: z.string(), name: z.string(), groupName: z.string(), done: z.boolean() })),
 	nextCursor: mcpListCursorSchema.nullable()
 });
 

@@ -160,6 +160,7 @@ class SyncManager {
 						id: serverList.id,
 						slug: serverList.slug,
 						name: serverList.name,
+						description: serverList.description,
 						createdBy: serverList.created_by,
 						createdAt: new Date(serverList.created_at)
 					});
@@ -283,6 +284,7 @@ class SyncManager {
 						id: sl.id,
 						slug: sl.slug,
 						name: sl.name,
+						description: sl.description,
 						createdBy: sl.created_by,
 						createdAt: new Date(sl.created_at)
 					}, pending);
@@ -337,6 +339,7 @@ class SyncManager {
 				id: sl.id,
 				slug: sl.slug,
 				name: sl.name,
+				description: sl.description,
 				createdBy: sl.createdBy,
 				createdAt: new Date(sl.createdAt)
 			});

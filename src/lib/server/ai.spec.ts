@@ -1,10 +1,10 @@
 import { beforeAll, afterAll, describe, it, expect } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { createTestDb, type TestDb } from '$lib/test/pglite';
 import { world } from '$lib/test/fixtures';
 import { itemSchema, listSchema, mcpProposalInputSchema, aiDecisionSchema } from '$lib/validations';
 import { users, lists, listUsers, aiConnections, aiProposals, items } from './db/schema';
-import { createConnectedProposal, decideProposal, pendingProposals } from './ai';
+import { createConnectedProposal, decideProposal, pendingProposals, reviseConnectedProposal } from './ai';
 
 const list = world.generate(listSchema);
 const unrelated = world.generate(listSchema);
@@ -102,6 +102,36 @@ describe('AI proposal lifecycle', () => {
 		})).rejects.toThrow('Simulated failure');
 		expect(await h.db.select().from(items)).toEqual(before);
 		expect((await h.db.select().from(aiProposals).where(eq(aiProposals.id, proposal.id)))[0].status).toBe('pending');
+	});
+
+	it('applies a revised diff atomically and detects edits to affected rows', async () => {
+		await h.db.insert(items).values([
+			{ ...seeded, id: 'move-me', rank: 100, groupName: 'Diff group' },
+			{ ...seeded, id: 'remove-me', rank: 20, groupName: 'Diff group' },
+			{ ...seeded, id: 'anchor', rank: 10, groupName: 'Diff group' }
+		]);
+		const changes = [
+			{ type: 'move', itemId: 'move-me', afterItemId: null },
+			{ type: 'remove', itemId: 'remove-me' },
+			{ type: 'add', name: 'New addition', groupName: 'Diff group', afterItemId: 'move-me' }
+		] as const;
+		const draft = await h.db.transaction((tx) => createConnectedProposal(tx, connection, list.createdBy, {
+			listId: list.id, changes: [...changes]
+		}));
+		expect(draft.diff?.groups[0].after.map(({ name }) => name)).toEqual([seeded.name, 'New addition', seeded.name]);
+		await h.db.update(items).set({ name: 'Updated item', updatedSeq: sql`nextval('sync_seq')` }).where(eq(items.id, 'anchor'));
+		await expect(decide(draft.id)).rejects.toThrow('The list changed');
+		await expect(h.db.transaction((tx) => reviseConnectedProposal(tx, otherConnection, list.createdBy, {
+			listId: list.id, proposalId: draft.id, version: 1, changes: [...changes]
+		}))).rejects.toMatchObject({ status: 404 });
+		await expect(h.db.transaction((tx) => reviseConnectedProposal(tx, connection, list.createdBy, {
+			listId: list.id, proposalId: draft.id, version: 1, changes: [...changes]
+		}))).resolves.toMatchObject({ id: draft.id, version: 2 });
+		await expect(decide(draft.id)).resolves.toBeNull();
+		await expect(decide(draft.id, 2)).resolves.toMatchObject({ status: 'accepted' });
+		const result = await h.db.select().from(items).where(eq(items.groupName, 'Diff group')).orderBy(items.rank);
+		expect(result.filter(({ deletedAt }) => !deletedAt).map(({ name }) => name)).toEqual([seeded.name, 'New addition', 'Updated item']);
+		expect(result.find(({ id }) => id === 'remove-me')?.deletedAt).toBeInstanceOf(Date);
 	});
 
 	it('caps pending proposals across connections and frees capacity on expiry', async () => {

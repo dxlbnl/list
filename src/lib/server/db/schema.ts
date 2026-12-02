@@ -36,6 +36,7 @@ export const lists = pgTable(
 		id: text('id').primaryKey(),
 		slug: text('slug').notNull(),
 		name: text('name').notNull(),
+		description: text('description').notNull().default(''),
 		createdBy: text('created_by')
 			.notNull()
 			.references(() => users.id, { onDelete: 'cascade' }),
@@ -153,6 +154,7 @@ export const aiProposals = pgTable('ai_proposals', {
  requestHash: text('request_hash'),
  listId: text('list_id').notNull().references(() => lists.id, { onDelete: 'cascade' }),
  items: jsonb('items').$type<import('$lib/validations').AiProposal['items']>().notNull(),
+ diff: jsonb('diff').$type<import('$lib/validations').ProposalDiff>(),
  version: integer('version').notNull().default(1),
  status: text('status').$type<import('$lib/validations').AiProposal['status']>().notNull().default('pending'),
  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),

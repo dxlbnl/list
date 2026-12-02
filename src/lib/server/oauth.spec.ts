@@ -25,7 +25,7 @@ const config: OAuthConfig = { issuer, resource: issuer + '/mcp', clients: [clien
 const verifier = 'v'.repeat(43);
 const challenge = createHash('sha256').update(verifier).digest('base64url');
 const session = 'browser-session';
-const list = world.generate(listSchema);
+const list = world.generate(listSchema, { overrides: { description: 'Shop produce, meat, bread, pantry, eggs, frozen.' } });
 const shared = world.generate(listSchema);
 let h: TestDb;
 
@@ -260,7 +260,7 @@ describe('MCP over Streamable HTTP', () => {
 		expect(initialized.protocolVersion).toBe('2025-11-25');
 		const tools = await decode(await send('tools/list'));
 		expect(tools.tools.map(({ name }: { name: string }) => name)).toEqual([
-			'list_my_lists', 'get_list_context', 'propose_items'
+			'list_my_lists', 'get_list_context', 'propose_items', 'list_proposals', 'propose_list_changes', 'update_proposal'
 		]);
 		const call = async (name: string, args: object) => {
 			const result = await decode(await send('tools/call', { name, arguments: args }));
@@ -277,16 +277,31 @@ describe('MCP over Streamable HTTP', () => {
 			{ ...seeded, id: 'deleted', rank: 0, groupName: 'deleted', deletedAt: new Date() }
 		]);
 		const first = await call('get_list_context', { listId: list.id });
+		expect(first.list.description).toBe(list.description);
 		expect(first.groups).toEqual(['super']);
 		expect(first.items).toHaveLength(100);
 		const next = await call('get_list_context', { listId: list.id, cursor: first.nextCursor });
-		expect(next.items).toEqual([{ name: 'Item 100', groupName: 'super', done: true }]);
+		expect(next.items).toEqual([{ id: 'mcp-100', name: 'Item 100', groupName: 'super', done: true }]);
 		expect(next.nextCursor).toBeNull();
 		expect(await call('propose_items', { listId: list.id, items: [{ name: 'Boter', groupName: 'made-up' }] }))
 			.toMatchObject({ code: 'GROUP_NOT_FOUND', groups: ['super'] });
 		const proposed = await call('propose_items', { listId: list.id, items: [{ name: 'Boter', groupName: 'super' }] });
 		expect(proposed).toMatchObject({ listId: list.id, itemCount: 1, status: 'pending' });
 		expect(await h.db.select().from(items).where(eq(items.name, 'Boter'))).toHaveLength(0);
+		const draft = await call('propose_list_changes', {
+			listId: list.id, changes: [{ type: 'move', itemId: 'mcp-100', afterItemId: null }]
+		});
+		expect(draft).toMatchObject({ version: 1, status: 'pending' });
+		const revised = await call('update_proposal', {
+			listId: list.id, proposalId: draft.proposalId, version: 1,
+			changes: [{ type: 'remove', itemId: 'mcp-0' }]
+		});
+		expect(revised).toMatchObject({ proposalId: draft.proposalId, version: 2, status: 'pending' });
+		expect((await call('list_proposals', { listId: list.id })).proposals).toContainEqual(
+			expect.objectContaining({ proposalId: draft.proposalId, version: 2, changes: [{ type: 'remove', itemId: 'mcp-0' }] })
+		);
+		expect(await call('list_proposals', { listId: shared.id })).toEqual({ proposals: [] });
+
 		await h.db.delete(listUsers).where(eq(listUsers.userId, list.createdBy));
 		expect(await call('list_my_lists', {})).toMatchObject({ lists: [] });
 		expect(await call('get_list_context', { listId: list.id })).toEqual({ error: 'List not found' });

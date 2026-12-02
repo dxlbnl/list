@@ -1,12 +1,15 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
-	import { AiProposalConflict, AiProposalGroupConflict, decideAiProposal, getAiProposals } from '$lib/client/actions';
+	import { AiProposalConflict, AiProposalGroupConflict, AiProposalListConflict, decideAiProposal, getAiProposals } from '$lib/client/actions';
+	import AiProposalDiff from './AiProposalDiff.svelte';
 	import type { AiDecision, AiProposal } from '$lib/validations';
 
 	let { listId }: { listId: string } = $props();
 	let proposals = $state<AiProposal[]>([]);
 	let message = $state('');
+	const revisions = new SvelteMap<string, AiProposal>();
+	const blockedVersions = new SvelteMap<string, number>();
 	let loadFailed = $state(false);
 	let busy = $state(false);
 	let resumeWhenIdle: (() => void) | undefined;
@@ -27,7 +30,15 @@
 		busy = true;
 		if (!background) message = '';
 		try {
-			proposals = await getAiProposals(listId);
+			const latest = await getAiProposals(listId);
+			const shown = new Map(proposals.map((proposal) => [proposal.id, proposal]));
+			revisions.clear();
+			proposals = latest.map((proposal) => {
+				const displayed = shown.get(proposal.id);
+				if (!displayed || displayed.version === proposal.version) return proposal;
+				revisions.set(proposal.id, proposal);
+				return displayed;
+			});
 			loadFailed = false;
 		} catch {
 			if (!background || proposals.length) loadFailed = true;
@@ -35,6 +46,15 @@
 			busy = false;
 			resumeWhenIdle?.();
 		}
+	}
+
+	function reviewRevision(id: string) {
+		const revision = revisions.get(id);
+		if (!revision) return;
+		proposals = proposals.map((proposal) => proposal.id === id ? revision : proposal);
+		revisions.delete(id);
+		blockedVersions.delete(id);
+		if (reassignment?.id === id) reassignment = undefined;
 	}
 
 	async function decide(proposal: AiProposal, decision: AiDecision['decision']) {
@@ -57,10 +77,13 @@
 					id: proposal.id, options: cause.groups,
 					groups: [...current, ...cause.missingGroups.map((from) => ({ from }))]
 				};
+			} else if (cause instanceof AiProposalListConflict) {
+				blockedVersions.set(proposal.id, proposal.version);
 			} else if (cause instanceof AiProposalConflict) {
 				if (reassignment?.id === proposal.id) reassignment = undefined;
 				try {
 					proposals = await getAiProposals(listId);
+					revisions.delete(proposal.id);
 					message = proposals.some(({ id }) => id === proposal.id)
 						? 'This proposal changed. Review the updated items before deciding.'
 						: 'This proposal was already reviewed or has expired.';
@@ -109,13 +132,21 @@
 		{#each proposals as proposal (proposal.id)}
 			{@const replacements = reassignment?.id === proposal.id ? reassignment : undefined}
 			<article class="ai-proposals-card">
+				{#if proposal.diff}
+					<div class="ai-proposals-title">
+						<h3>{proposal.diff.title ?? 'Proposed list changes'}</h3>
+						{#if proposal.version > 1}<p class="small muted">Updated · v{proposal.version}</p>{/if}
+					</div>
+					{#key proposal.version}<AiProposalDiff diff={proposal.diff} />{/key}
+				{:else}
 				{#each grouped(proposal.items) as { name: groupName, items: names } (groupName)}
 					<div>
 						<h3 class="mono tiny uppercase tracking-widest">{groupName || 'GENERAL'}</h3>
 						<ul>{#each names as name, index (index)}<li>{name}</li>{/each}</ul>
 					</div>
 				{/each}
-				<p class="small muted">{proposal.items.length} {proposal.items.length === 1 ? 'item' : 'items'} · Expires {proposal.expiresAt.toLocaleString()}</p>
+				{/if}
+				<p class="small muted">{proposal.diff ? `${proposal.diff.changes.length} changes` : `${proposal.items.length} ${proposal.items.length === 1 ? 'item' : 'items'}`} · Expires {proposal.expiresAt.toLocaleString()}</p>
 				{#if replacements}
 					<div class="ai-proposals-groups">
 						<p class="small" role="alert">Some groups have changed. Choose where to add the affected items.</p>
@@ -131,9 +162,15 @@
 						{/each}
 					</div>
 				{/if}
+				{#if revisions.has(proposal.id)}
+					<p class="small" role="status">A newer version of this proposal is ready.</p>
+					<button class="btn-primary-ghost" onclick={() => reviewRevision(proposal.id)}>Review new version</button>
+				{:else if blockedVersions.get(proposal.id) === proposal.version}
+					<p class="small" role="alert">The list changed after this proposal was prepared. Ask the agent to revise it before applying.</p>
+				{/if}
 				<div class="ai-proposals-actions">
-					<button class="btn-primary" disabled={busy || replacements?.groups.some(({ to }) => to === undefined)} onclick={() => decide(proposal, 'accepted')}>Accept</button>
-					<button class="btn-primary ai-proposals-secondary" disabled={busy} onclick={() => decide(proposal, 'rejected')}>Reject</button>
+					<button class="btn-primary" disabled={busy || revisions.has(proposal.id) || blockedVersions.get(proposal.id) === proposal.version || replacements?.groups.some(({ to }) => to === undefined)} onclick={() => decide(proposal, 'accepted')}>{proposal.diff ? `Apply ${proposal.diff.changes.length} changes` : 'Accept'}</button>
+					<button class="btn-primary ai-proposals-secondary" disabled={busy || revisions.has(proposal.id)} onclick={() => decide(proposal, 'rejected')}>Reject</button>
 				</div>
 			</article>
 		{/each}
@@ -154,6 +191,7 @@
 
 			.ai-proposals-card { display: flex; flex-direction: column; gap: var(--space-4); background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-4); overflow-wrap: anywhere; }
 			.ai-proposals-card ul { padding-left: var(--space-4); }
+			.ai-proposals-title { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
 			.ai-proposals-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 			.ai-proposals-groups { display: flex; flex-direction: column; gap: var(--space-3); }
 			.ai-proposals-groups label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }

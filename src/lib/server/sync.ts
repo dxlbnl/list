@@ -61,9 +61,10 @@ export async function processSyncBatch(
 	const result = await db.execute(sql`
 		WITH
 		list_input AS (
-			SELECT DISTINCT ON (id) *
-			FROM jsonb_populate_recordset(null::${lists}, ${listUpsertsJson}::jsonb)
-			ORDER BY id, created_at DESC
+			SELECT DISTINCT ON (record.id) record.*
+			FROM jsonb_array_elements(${listUpsertsJson}::jsonb) WITH ORDINALITY AS entry(value, position)
+			CROSS JOIN LATERAL jsonb_populate_record(null::${lists}, entry.value) AS record
+			ORDER BY record.id, entry.position DESC
 		),
 		item_input AS (
 			-- Coalesce all ops for the same id (an INSERT + later partial UPDATE can batch
@@ -90,7 +91,7 @@ export async function processSyncBatch(
 			-- slug already owned by a different list id) with an id-derived suffix. The
 			-- client learns its renamed slug via reconcile / the cursor delta.
 			SELECT
-				d.id, d.name, d.created_at,
+				d.id, d.name, d.description, d.created_at,
 				CASE
 					WHEN (row_number() OVER (PARTITION BY d.slug ORDER BY d.id)) > 1
 						OR EXISTS (SELECT 1 FROM ${lists} l WHERE l.created_by = ${userId} AND l.slug = d.slug AND l.id <> d.id)
@@ -101,15 +102,16 @@ export async function processSyncBatch(
 		),
 
 		upsert_lists AS (
-			INSERT INTO ${lists} (id, slug, name, created_by, created_at)
+			INSERT INTO ${lists} (id, slug, name, description, created_by, created_at)
 			-- Force created_by to the authenticated user: the client-supplied created_by
 			-- is ignored on INSERT so ownership can't be spoofed to another user id.
-			SELECT id, slug, name, ${userId}, created_at FROM list_resolved d
+			SELECT id, slug, name, COALESCE(description, ''), ${userId}, created_at FROM list_resolved d
 			WHERE NOT EXISTS (SELECT 1 FROM ${lists} l WHERE l.id = d.id)
 			   OR EXISTS (SELECT 1 FROM ${lists} l WHERE l.id = d.id AND l.created_by = ${userId})
 			ON CONFLICT (id) DO UPDATE SET
 				name = COALESCE(EXCLUDED.name, ${lists.name}),
 				slug = COALESCE(EXCLUDED.slug, ${lists.slug}),
+				description = COALESCE((SELECT description FROM list_input WHERE id = EXCLUDED.id), ${lists.description}),
 				updated_at = now(),
 				updated_seq = nextval('sync_seq')
 			WHERE ${lists.createdBy} = ${userId}
@@ -206,7 +208,7 @@ export async function processSyncBatch(
 				), '[]'::json) AS items,
 				COALESCE((
 					SELECT json_agg(t) FROM (
-						SELECT l.id, l.slug, l.name, l.created_by, l.created_at, l.updated_at, l.updated_seq
+						SELECT l.id, l.slug, l.name, l.description, l.created_by, l.created_at, l.updated_at, l.updated_seq
 						FROM ${lists} l
 						WHERE l.updated_seq > ${cursor}
 						  AND (l.created_by = ${userId} OR EXISTS (SELECT 1 FROM ${listUsers} lu WHERE lu.list_id = l.id AND lu.user_id = ${userId}))

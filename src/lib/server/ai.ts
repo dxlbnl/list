@@ -7,9 +7,10 @@ import { error } from '@sveltejs/kit';
 import { nanoid } from '$lib/utils';
 import {
 	aiProposalSchema, syncOperationSchema, type AiDecision, type AiProposal,
-	type McpListCursor, type McpProposalInput
+	type McpListCursor, type McpProposalInput, type McpDiffInput, type McpUpdateProposal
 } from '$lib/validations';
 import { processSyncBatch } from './sync';
+import { applyProposalDiff, buildProposalDiff } from './proposal-diff';
 
 const MAX_PENDING_PROPOSALS = 100;
 const PAGE_SIZE = 100;
@@ -50,7 +51,7 @@ async function currentGroups(db: AiDb, listId: string) {
 
 export async function getListContext(db: AiDb, userId: string, listId: string, cursor?: McpListCursor) {
 	await requireMember(db, listId, userId);
-	const [list] = await db.select({ id: lists.id, name: lists.name }).from(lists).where(eq(lists.id, listId));
+	const [list] = await db.select({ id: lists.id, name: lists.name, description: lists.description }).from(lists).where(eq(lists.id, listId));
 	if (!list || (cursor && cursor.listId !== listId)) error(404, 'List not found');
 	const groups = await currentGroups(db, listId);
 	const page = await db.select({
@@ -63,7 +64,7 @@ export async function getListContext(db: AiDb, userId: string, listId: string, c
 	const last = results.at(-1);
 	return {
 		list, groups,
-		items: results.map(({ name, groupName, done }) => ({ name, groupName: groupName ?? '', done })),
+		items: results.map(({ id, name, groupName, done }) => ({ id, name, groupName: groupName ?? '', done })),
 		nextCursor: page.length > PAGE_SIZE && last ? { listId, id: last.id, rank: last.rank } : null
 	};
 }
@@ -95,33 +96,52 @@ async function validateGroups(db: AiDb, listId: string, proposed: AiProposal['it
 }
 
 export async function createConnectedProposal(
-	db: AiDb, connectionId: string, userId: string, input: McpProposalInput
+	db: AiDb, connectionId: string, userId: string, input: McpProposalInput | McpDiffInput
 ) {
 	const { listId, requestId } = input;
 	await requireActiveConnection(db, connectionId, userId, 'proposals:create');
 	await requireMember(db, listId, userId);
-	const proposed = input.items.map(({ name, groupName }) => ({ name, groupName }));
+	const proposed = 'items' in input ? input.items.map(({ name, groupName }) => ({ name, groupName })) : [];
+	const diffInput = 'changes' in input ? input : undefined;
 	const requestHash = requestId ? createHash('sha256')
-		.update(JSON.stringify([listId, proposed])).digest('hex') : null;
+		.update(JSON.stringify([listId, diffInput ? [diffInput.title, diffInput.changes] : proposed])).digest('hex') : null;
 	if (requestId) {
 		await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'ai-request:' + connectionId + ':' + requestId}, 0))`);
 		const [previous] = await db.select().from(aiProposals).where(and(
 			eq(aiProposals.connectionId, connectionId), eq(aiProposals.requestId, requestId)
 		)).for('update');
 		if (previous) {
-			if (previous.requestHash !== requestHash) error(409, 'Request ID already used for different items');
+			if (previous.requestHash !== requestHash) error(409, 'Request ID already used for a different proposal');
 			return aiProposalSchema.parse(await expireProposal(db, previous));
 		}
 	}
 	await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'ai-proposals:' + listId}, 0))`);
 	const [{ total }] = await db.select({ total: count() }).from(aiProposals).where(activeProposals(listId));
 	if (total >= MAX_PENDING_PROPOSALS) error(409, 'This list already has 100 pending proposals');
-	await validateGroups(db, listId, proposed);
+	const diff = diffInput ? await buildProposalDiff(db, listId, diffInput.changes, diffInput.title) : null;
+	if (!diff) await validateGroups(db, listId, proposed);
 	const [row] = await db.insert(aiProposals).values({
-		id: nanoid(), listId, connectionId, requestId, requestHash, items: proposed,
+		id: nanoid(), listId, connectionId, requestId, requestHash, items: proposed, diff,
 		expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
 	}).returning();
 	return aiProposalSchema.parse(row);
+}
+
+export async function reviseConnectedProposal(
+	db: AiDb, connectionId: string, userId: string,
+	input: McpUpdateProposal
+) {
+	await requireActiveConnection(db, connectionId, userId, 'proposals:create');
+	await requireMember(db, input.listId, userId);
+	const [proposal] = await db.select().from(aiProposals).where(and(
+		eq(aiProposals.id, input.proposalId), eq(aiProposals.connectionId, connectionId), activeProposals(input.listId)
+	)).for('update');
+	if (!proposal) error(404, 'Pending proposal from this connection not found');
+	if (proposal.version !== input.version) error(409, 'Proposal changed. Read the current version before trying again.');
+	const diff = await buildProposalDiff(db, input.listId, input.changes, input.title ?? proposal.diff?.title);
+	const [updated] = await db.update(aiProposals).set({ diff, items: [], version: proposal.version + 1 })
+		.where(eq(aiProposals.id, proposal.id)).returning();
+	return publicProposal(updated);
 }
 
 async function expireProposal(db: AiDb, row: typeof aiProposals.$inferSelect) {
@@ -145,7 +165,9 @@ export async function decideProposal(
 	if (row.status !== 'pending' || row.version !== version) return null;
 
 	let proposed = row.items;
-	if (decision === 'accepted') {
+	if (decision === 'accepted' && row.diff) {
+		await applyProposalDiff(db, listId, userId!, row.diff);
+	} else if (decision === 'accepted') {
 		const replacements = new Map(groupOverrides?.map(({ from, to }) => [from, to]));
 		if (groupOverrides?.length) {
 			const existing = await currentGroups(db, listId);
